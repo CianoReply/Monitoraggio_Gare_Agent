@@ -1,0 +1,159 @@
+import inspect
+from datetime import date
+
+import httpx
+import pytest
+
+from gare_agent.backend_client import (
+    MSG_INVALID_RESPONSE,
+    MSG_SERVER_ERROR,
+    MSG_TOO_LARGE,
+    MSG_UNAUTHORIZED,
+    MSG_UNAVAILABLE,
+    BackendClient,
+    BackendError,
+    BackendUnavailableError,
+    InvalidRequestError,
+    NotFoundError,
+    ReadOnlyViolation,
+)
+from gare_agent.config import Settings
+from tests.fake_backend import BASE_URL, FakeBackend, error
+
+pytestmark = pytest.mark.anyio
+
+READ_METHODS = {
+    "list_tenders",
+    "get_tender",
+    "get_tender_report",
+    "list_deadlines",
+    "get_stats",
+    "get_monitoring_status",
+    "get_frontend_tender",
+    "list_frontend_tenders",
+    "aclose",
+}
+
+
+def test_client_exposes_only_read_methods() -> None:
+    public = {
+        name
+        for name, member in inspect.getmembers(BackendClient, inspect.isfunction)
+        if not name.startswith("_")
+    }
+    assert public == READ_METHODS
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+async def test_write_requests_are_blocked(method: str) -> None:
+    backend = FakeBackend()
+    async with backend.client() as client:
+        with pytest.raises(ReadOnlyViolation):
+            await client._http.request(method, "/tenders")
+    assert backend.requests == []
+
+
+async def test_query_parameters_are_encoded(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        await client.list_tenders(
+            {"q": "cloud", "min_score": 3, "deadline_from": date(2026, 1, 2), "x": None, "b": True}
+        )
+    query = dict(backend.requests[0].url.params)
+    assert query == {"q": "cloud", "min_score": "3", "deadline_from": "2026-01-02", "b": "true"}
+
+
+async def test_no_authorization_header_without_token(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        await client.get_stats()
+    assert "authorization" not in backend.requests[0].headers
+
+
+async def test_bearer_token_forwarded(backend: FakeBackend) -> None:
+    async with backend.client(token_provider=lambda: "token-di-prova") as client:
+        await client.get_stats()
+    assert backend.requests[0].headers["authorization"] == "Bearer token-di-prova"
+
+
+async def test_unsafe_path_rejected(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        for path in ("http://altro.example.org/x", "/tenders/../admin", "//altro", "/a?b=1"):
+            with pytest.raises(ValueError):
+                await client._get(path)
+    assert backend.requests == []
+
+
+async def test_report_missing_returns_none(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        assert await client.get_tender_report(555) is None
+
+
+@pytest.mark.parametrize(
+    ("response", "exc_type", "message"),
+    [
+        (
+            error(404, "tender_not_found", "La gara 999 non esiste."),
+            NotFoundError,
+            "La gara 999 non esiste.",
+        ),
+        (
+            error(422, "validation_error", "page_size: troppo grande."),
+            InvalidRequestError,
+            "page_size: troppo grande.",
+        ),
+        (httpx.Response(401), BackendError, MSG_UNAUTHORIZED),
+        (httpx.Response(403), BackendError, MSG_UNAUTHORIZED),
+        (
+            httpx.Response(500, text="Traceback: segreto interno"),
+            BackendUnavailableError,
+            MSG_SERVER_ERROR,
+        ),
+        (
+            httpx.Response(302, headers={"location": "http://169.254.169.254/"}),
+            BackendError,
+            MSG_INVALID_RESPONSE,
+        ),
+        (httpx.Response(200, text="<html>non json</html>"), BackendError, MSG_INVALID_RESPONSE),
+        (httpx.Response(200, json=[1, 2]), BackendError, MSG_INVALID_RESPONSE),
+    ],
+)
+async def test_error_mapping(
+    response: httpx.Response, exc_type: type[BackendError], message: str
+) -> None:
+    backend = FakeBackend({"/stats": lambda r: response})
+    async with backend.client() as client:
+        with pytest.raises(exc_type) as info:
+            await client.get_stats()
+    assert info.value.message == message
+    assert len(backend.requests) == 1
+
+
+async def test_backend_error_message_is_sanitized() -> None:
+    dirty = "Valore\x00 non valido‮" + "x" * 1000
+    backend = FakeBackend({"/stats": lambda r: error(422, "validation_error", dirty)})
+    async with backend.client() as client:
+        with pytest.raises(InvalidRequestError) as info:
+            await client.get_stats()
+    assert "\x00" not in info.value.message
+    assert "‮" not in info.value.message
+    assert len(info.value.message) <= 300
+
+
+async def test_too_large_response_rejected() -> None:
+    backend = FakeBackend({"/stats": lambda r: httpx.Response(200, json={"x": "y" * 500})})
+    settings = Settings(backend_url=BASE_URL, max_response_bytes=100)
+    async with backend.client(settings=settings) as client:
+        with pytest.raises(BackendError) as info:
+            await client.get_stats()
+    assert info.value.message == MSG_TOO_LARGE
+
+
+@pytest.mark.parametrize("exc", [httpx.ConnectError("rifiutata"), httpx.ReadTimeout("lento")])
+async def test_network_failures_are_unavailable(exc: Exception) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise exc
+
+    backend = FakeBackend({"/stats": fail})
+    async with backend.client() as client:
+        with pytest.raises(BackendUnavailableError) as info:
+            await client.get_stats()
+    assert info.value.message == MSG_UNAVAILABLE

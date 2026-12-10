@@ -1,0 +1,64 @@
+[
+  {
+    "id": "201",
+    "publication_number": "201000-2026",
+    "title": "Servizi di sviluppo software per il portale regionale",
+    "buyer_name": "Comune di Bologna",
+    "cpv_codes": [
+      "72500000",
+      "72310000"
+    ],
+    "estimated_value": 890000.0,
+    "publication_date": "2026-10-13",
+    "submission_deadline": "2026-10-21T13:00",
+    "relevance_score": 5,
+    "report_status": "absent",
+    "watch_status": "none",
+    "watched_at": null,
+    "decision": null,
+    "documents": [
+      {
+        "name": "Disciplinare.pdf",
+        "status": "downloaded",
+        "url": "https://example.org/gare/231877-2026/Disciplinare.pdf"
+      },
+      {
+        "name": "Documenti di gara (piattaforma)",
+        "status": "unavailable",
+        "url": "https://piattaforma-ente.example.it/gare"
+      }
+    ],
+    "report": null
+  },
+  {
+    "id": "202",
+    "publication_number": "202000-2026",
+    "title": "Licenze software gestionale",
+    "buyer_name": "Comune di Bologna",
+    "cpv_codes": [
+      "72500000",
+      "72310000"
+    ],
+    "estimated_value": 890000.0,
+    "publication_date": "2026-10-13",
+    "submission_deadline": "2026-10-21T13:00",
+    "relevance_score": 3,
+    "report_status": "absent",
+    "watch_status": "none",
+    "watched_at": null,
+    "decision": null,
+    "documents": [
+      {
+        "name": "Disciplinare.pdf",
+        "status": "downloaded",
+        "url": "https://example.org/gare/231877-2026/Disciplinare.pdf"
+      },
+      {
+        "name": "Documenti di gara (piattaforma)",
+        "status": "unavailable",
+        "url": "https://piattaforma-ente.example.it/gare"
+      }
+    ],
+    "report": null
+  }
+]

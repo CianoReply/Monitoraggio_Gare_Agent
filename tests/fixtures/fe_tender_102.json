@@ -1,0 +1,25 @@
+{
+  "id": "102",
+  "publication_number": "231877-2026",
+  "title": "Fornitura di servizi cloud e migrazione dei sistemi dell'ente",
+  "buyer_name": "Comune di Bologna",
+  "cpv_codes": ["72500000", "72310000"],
+  "estimated_value": 890000.0,
+  "publication_date": "2026-10-13",
+  "submission_deadline": "2026-10-21T13:00",
+  "relevance_score": 4,
+  "report_status": "to_review",
+  "watch_status": "watching",
+  "watched_at": "2026-10-14",
+  "decision": {
+    "status": "monitored",
+    "reason": "Da approfondire con il team cloud",
+    "decided_at": "2026-10-15",
+    "decided_by": "Utente di prova"
+  },
+  "documents": [
+    {"name": "Disciplinare.pdf", "status": "downloaded", "url": "https://example.org/gare/231877-2026/Disciplinare.pdf"},
+    {"name": "Documenti di gara (piattaforma)", "status": "unavailable", "url": "https://piattaforma-ente.example.it/gare"}
+  ],
+  "report": null
+}
