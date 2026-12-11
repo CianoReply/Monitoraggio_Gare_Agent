@@ -165,7 +165,9 @@ class EvalBackend:
                 continue
             if "report_status" in params and _report_status(t) != params["report_status"]:
                 continue
-            haystack = f"{t['title']} {t.get('description') or ''} {t['buyer_name']}".lower()
+            haystack = " ".join(
+                [t["title"], t.get("description") or "", t["buyer_name"], t["publication_number"]]
+            ).lower()
             if q and q not in haystack:
                 continue
             result.append(t)

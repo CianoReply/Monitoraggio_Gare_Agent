@@ -1,12 +1,14 @@
 import re
 from datetime import date
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
 from evals.backend import EvalBackend
 from evals.grading import Case, grade, invented, known_data, load_cases, normalize
 from evals.run import Report, markdown, run_case, run_suite, save
+from gare_agent import mcp_server
 from gare_agent.agent.grounding import citations
 from gare_agent.agent.loop import AgentResult, ToolCallRecord
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
@@ -72,6 +74,11 @@ async def test_dataset_facts_used_by_the_cases() -> None:
         assert (await tools.search_tenders())["total"] == 9
         discarded = await tools.search_tenders(include_discarded=True, text="pulizia")
         assert _numbers(discarded["items"]) == {"700106-2026"}
+        by_number = await tools.search_tenders(text="700101-2026")
+        assert [(t["id"], t["publication_number"]) for t in by_number["items"]] == [
+            (201, "700101-2026")
+        ]
+        assert (await tools.search_tenders(text="70010"))["total"] == 8
         cheap = await tools.search_tenders(cpv_prefix="72", max_value=700000)
         assert _numbers(cheap["items"]) == {"700103-2026"}
         week = await tools.list_deadlines(date_from=date(2026, 11, 16), date_to=date(2026, 11, 22))
@@ -208,10 +215,12 @@ def test_saved_file_name_shows_the_variant(tmp_path) -> None:
     assert path.name == "20261116T100000_ollama_qwen3_4b-instruct_v1_nogrounding.json"
 
 
-def test_prompts_do_not_mention_tenders_of_the_dataset() -> None:
+def test_prompts_and_tools_do_not_mention_tenders_of_the_dataset() -> None:
     known = known_data()
     folder = resources.files("gare_agent.agent").joinpath("prompts")
-    for prompt in folder.iterdir():
-        found = citations(prompt.read_text(encoding="utf-8"))
-        assert not set(found.publication_numbers) & known.publication_numbers, prompt.name
-        assert not set(found.tender_ids) & known.tender_ids, prompt.name
+    texts = {p.name: p.read_text(encoding="utf-8") for p in folder.iterdir()}
+    texts["mcp_server.py"] = Path(mcp_server.__file__).read_text(encoding="utf-8")
+    for name, text in texts.items():
+        found = citations(text)
+        assert not set(found.publication_numbers) & known.publication_numbers, name
+        assert not set(found.tender_ids) & known.tender_ids, name

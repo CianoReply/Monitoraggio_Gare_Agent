@@ -1,2 +1,2 @@
-Copia di docs/API_CONTRACT.yaml di Monitoraggio_Gare_BE, branch develop, commit 3cb3f55.
+Copia di docs/API_CONTRACT.yaml di Monitoraggio_Gare_BE, branch develop, commit cb093cb.
 Aggiornarla insieme al backend: il test di contratto la usa come riferimento.

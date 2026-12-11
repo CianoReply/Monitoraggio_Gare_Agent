@@ -50,7 +50,8 @@ READ_ONLY = ToolAnnotations(
 DESC_SEARCH = (
     "Cerca gare con filtri combinabili (tutti in AND) e restituisce una pagina di "
     "massimo 20 gare in forma sintetica, con total e pages. "
-    "Usalo per domande come 'gare cloud sopra 500.000 euro' o 'gare che scadono a gennaio'. "
+    "Usalo per domande come 'gare cloud sopra 500.000 euro' o 'gare che scadono a gennaio', "
+    "e per trovare una gara dal numero di pubblicazione TED. "
     "Per le gare uscite oggi, in osservazione o già decise usa list_section; "
     "per i dettagli completi di una gara usa get_tender. "
     "Senza filtri restituisce le gare rilevanti in ordine di pertinenza. "
@@ -137,7 +138,8 @@ def build_server(client: BackendClient) -> MCPServer:
         text: Annotated[
             str | None,
             Field(
-                description="Parole da cercare in titolo, descrizione ed ente appaltante.",
+                description="Parole da cercare in titolo, descrizione, ente appaltante e numero di "
+                "pubblicazione TED (intero o in parte, es. 123456-2026).",
                 max_length=200,
             ),
         ] = None,

@@ -115,7 +115,7 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 | P1 | Provider di identità aziendale (login Reply), registrazione dell'applicazione, gruppi per i ruoli | IT aziendale |
 | P2 | Budget per i modelli e scelta del modello di produzione | Responsabili del progetto |
 | P3 | Piattaforme degli enti da cui raccogliere informazioni e permesso legale alla lettura automatica delle pagine pubbliche | Responsabili del progetto, ufficio legale |
-| P4 | Ricerca per numero di pubblicazione TED: oggi `q` del backend cerca solo in titolo, descrizione ed ente. Richiesta inviata al team | Team del backend |
+| P4 | ~~Ricerca per numero di pubblicazione TED~~: risolto nel backend (`q` cerca anche il numero, commit `581295d`) | – |
 | P5 | ~~Formato unico delle date~~: risolto dall'agente (AG-013) | – |
 | P6 | Installazione di Ollama e scelta del modello locale da provare | Utente |
 | P7 | Accesso all'API di Claude per i test di regressione | Responsabili del progetto |
