@@ -22,7 +22,7 @@ from gare_agent.agent.types import (
     ToolSpec,
     UserMessage,
 )
-from gare_agent.config import Settings
+from gare_agent.config import Settings, load_settings
 
 pytestmark = pytest.mark.anyio
 
@@ -307,6 +307,9 @@ def test_factory_builds_the_right_adapter(monkeypatch) -> None:
     assert claude._effort == "low"
     assert isinstance(local, OllamaModel)
     assert local.label == "ollama:qwen3:8b"
+    assert local._think is None
+    quiet = build_model("ollama:x", Settings(ollama_think=False))
+    assert quiet._think is False
     with pytest.raises(ValueError):
         build_model("openai:gpt", settings)
     with pytest.raises(ValueError):
@@ -324,3 +327,22 @@ def test_feedback_is_sent_as_a_marked_user_message() -> None:
     expected = f"{FEEDBACK_PREFIX}\nControlla."
     assert anthropic_model.messages_param(history)[-1] == {"role": "user", "content": expected}
     assert ollama_model.messages_param("s", history)[-1] == {"role": "user", "content": expected}
+
+
+@pytest.mark.parametrize(("think", "expected"), [(None, "assente"), (False, False), (True, True)])
+async def test_ollama_think_flag_is_sent_only_when_set(think, expected) -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "ok"}})
+
+    model = OllamaModel("m", think=think, transport=httpx.MockTransport(handler))
+    await model.complete("s", HISTORY, [SPEC])
+    assert seen.get("think", "assente") == expected
+    await model.aclose()
+
+
+def test_ollama_think_from_environment() -> None:
+    assert load_settings({"GARE_OLLAMA_THINK": "false"}).ollama_think is False
+    assert load_settings({}).ollama_think is None

@@ -25,7 +25,7 @@ def build_model(spec: str, settings: Settings, effort: Effort | None = None) -> 
 
         return AnthropicModel(name, effort=effort or settings.agent_effort)
     if provider == "ollama":
-        return OllamaModel(name, base_url=settings.ollama_url)
+        return OllamaModel(name, base_url=settings.ollama_url, think=settings.ollama_think)
     raise ValueError("Fornitore non supportato: usare anthropic oppure ollama")
 
 

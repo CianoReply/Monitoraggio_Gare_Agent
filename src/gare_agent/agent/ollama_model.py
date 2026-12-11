@@ -117,6 +117,7 @@ class OllamaModel:
         context_tokens: int = 16384,
         max_tokens: int = 2048,
         timeout_seconds: float = 300.0,
+        think: bool | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         parsed = urlparse(base_url)
@@ -124,6 +125,7 @@ class OllamaModel:
             raise ValueError("L'indirizzo di Ollama deve essere un URL http o https")
         self._model = model
         self._options = {"temperature": 0, "num_ctx": context_tokens, "num_predict": max_tokens}
+        self._think = think
         self._rounds = 0
         self._http = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
@@ -151,6 +153,8 @@ class OllamaModel:
             "options": self._options,
             "keep_alive": "10m",
         }
+        if self._think is not None:
+            body["think"] = self._think
         try:
             response = await self._http.post("/api/chat", json=body)
         except httpx.TransportError as exc:

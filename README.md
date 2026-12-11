@@ -177,6 +177,7 @@ Variabili d'ambiente (esempio in `.env.example`):
 | `GARE_AGENT_MODEL` | `anthropic:claude-opus-5-5` | Modello: `anthropic:<modello>` oppure `ollama:<modello>` |
 | `GARE_AGENT_EFFORT` | `medium` | Impegno di ragionamento per Claude: `low`, `medium`, `high`, `xhigh`, `max` |
 | `GARE_OLLAMA_URL` | `http://localhost:11434` | Indirizzo di Ollama |
+| `GARE_OLLAMA_THINK` | non impostato | `false` per spegnere il ragionamento dei modelli Ollama che lo hanno attivo di default |
 | `GARE_TRACE_ENABLED` | `true` | Scrittura delle tracce |
 | `GARE_TRACE_DIR` | `traces` | Cartella delle tracce |
 | `GARE_TRACE_RETENTION_DAYS` | `30` | Giorni di conservazione delle tracce |
