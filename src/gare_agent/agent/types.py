@@ -77,7 +77,18 @@ class ToolResults:
     results: tuple[ToolResult, ...]
 
 
-Entry = UserMessage | ModelTurn | ToolResults
+@dataclass(frozen=True)
+class Feedback:
+    text: str
+
+
+Entry = UserMessage | ModelTurn | ToolResults | Feedback
+
+FEEDBACK_PREFIX = "[Controllo automatico di Radar Gare IT, non scritto dall'utente]"
+
+
+def feedback_text(entry: Feedback) -> str:
+    return f"{FEEDBACK_PREFIX}\n{entry.text}"
 
 
 class ModelAdapter(Protocol):

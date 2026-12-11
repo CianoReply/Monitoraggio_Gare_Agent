@@ -8,6 +8,7 @@ import anthropic
 
 from gare_agent.agent.types import (
     Entry,
+    Feedback,
     ModelError,
     ModelTurn,
     StopKind,
@@ -16,6 +17,7 @@ from gare_agent.agent.types import (
     ToolSpec,
     Usage,
     UserMessage,
+    feedback_text,
 )
 from gare_agent.config import Effort
 
@@ -56,6 +58,8 @@ def messages_param(history: Sequence[Entry]) -> list[dict[str, Any]]:
     for entry in history:
         if isinstance(entry, UserMessage):
             messages.append({"role": "user", "content": entry.text})
+        elif isinstance(entry, Feedback):
+            messages.append({"role": "user", "content": feedback_text(entry)})
         elif isinstance(entry, ModelTurn):
             if entry.raw is not None:
                 content: Any = entry.raw

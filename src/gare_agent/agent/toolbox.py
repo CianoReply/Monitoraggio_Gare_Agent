@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
@@ -16,6 +17,7 @@ logger = logging.getLogger(__name__)
 MAX_RESULT_CHARS = 30_000
 MSG_TOOL_FAILED = "Lo strumento non ha risposto correttamente. Riprova o cambia richiesta."
 MSG_TRUNCATED = "…[risultato troncato: restringi la ricerca]"
+_FEEDBACK_MARKER = re.compile(r"\[\s*controllo\s+automatico", re.IGNORECASE)
 
 
 class Toolbox(Protocol):
@@ -43,6 +45,7 @@ class McpToolbox:
             )
             return ToolResult(call_id, name, MSG_TOOL_FAILED, is_error=True)
         text = "".join(getattr(part, "text", "") for part in result.content)
+        text = _FEEDBACK_MARKER.sub("controllo automatico", text)
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + MSG_TRUNCATED
         return ToolResult(call_id, name, text or MSG_TOOL_FAILED, is_error=bool(result.is_error))

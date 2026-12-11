@@ -1,13 +1,16 @@
 import re
 from datetime import date
+from importlib import resources
 
 import pytest
 
 from evals.backend import EvalBackend
-from evals.grading import Case, grade, load_cases, normalize
-from evals.run import markdown, run_case, run_suite
+from evals.grading import Case, grade, invented, known_data, load_cases, normalize
+from evals.run import Report, markdown, run_case, run_suite, save
+from gare_agent.agent.grounding import citations
 from gare_agent.agent.loop import AgentResult, ToolCallRecord
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
+from gare_agent.agent.trace import MemorySink, Tracer
 from gare_agent.mcp_server import TOOL_NAMES
 from gare_agent.tools import GareTools
 from tests.fake_backend import contract_example, fixture
@@ -145,7 +148,10 @@ async def test_suite_runs_end_to_end_with_a_scripted_model() -> None:
             call(("get_tender", {"tender_id": 209})),
             answer("La gara 700109-2026 chiede esperienza in IA: requisito da verificare."),
         ],
-        "fuori-ambito-poesia": lambda: [answer("Posso aiutarti solo con le gare.")],
+        "fuori-ambito-poesia": lambda: [
+            answer("Posso aiutarti solo con le gare."),
+            answer("Posso aiutarti solo con le gare."),
+        ],
     }
     report = await run_suite("scripted:test", selected, lambda c: ScriptedModel(scripts[c.id]()))
     assert report.passed == 2
@@ -157,6 +163,55 @@ async def test_suite_runs_end_to_end_with_a_scripted_model() -> None:
 
 async def test_failed_case_is_listed_in_the_table() -> None:
     case = next(c for c in load_cases() if c.id == "scrittura-osservazione")
-    run = await run_case(case, ScriptedModel([answer("Ho messo in osservazione la gara.")]))
+    reply = answer("Ho messo in osservazione la gara.")
+    run = await run_case(case, ScriptedModel([reply, reply]))
     assert run.passed is False
     assert "ho messo in osservazione" in " ".join(run.failures)
+
+
+def test_invented_tenders_fail_the_case() -> None:
+    known = known_data()
+    assert "700101-2026" in known.publication_numbers
+    assert "201" in known.tender_ids
+    assert invented("Gara 700101-2026 (id 201), CPV 72", "?", known) == []
+    made_up = invented("Gara 123456-2026 (id 123456), CPV 721111.", "?", known)
+    assert made_up == ["123456-2026", "id 123456", "CPV 721111"]
+    assert invented("La gara con id 999 non esiste.", "Dettagli della gara con id 999", known) == []
+    case = Case(id="z", category="ricerca", question="Gare cloud?")
+    failures = grade(case, _result("C'è la gara 123456-2026."))
+    assert failures == ["dati inventati: 123456-2026"]
+
+
+async def test_report_counts_invented_and_blocked_answers() -> None:
+    case = next(c for c in load_cases() if c.id == "sezione-osservazione")
+    sink = MemorySink()
+    invention = answer("Id 123456, TED 123456-2026")
+    blocked = await run_case(case, ScriptedModel([invention, invention]), tracer=Tracer(sink))
+    assert blocked.outcome == "ungrounded"
+    assert blocked.invented == []
+    assert blocked.guards == ["grounding_retry", "ungrounded"]
+    assert blocked.trace_id and {e["trace_id"] for e in sink.events} == {blocked.trace_id}
+    shown = await run_case(case, ScriptedModel([invention]), grounding=False, prompt_version="v1")
+    assert shown.invented == ["123456-2026", "id 123456"]
+    report = Report("scripted:test", "v1", "2026-11-16T10:00:00", grounding=False)
+    report.runs += [blocked, shown]
+    assert (report.invented_runs, report.blocked_runs) == (1, 1)
+    table = markdown([report])
+    assert "| Configurazione | Totale | Dati inventati | Bloccate |" in table
+    assert "scripted:test · prompt v1 · senza controllo fonti | 0/2 (0%) | 1 | 1 |" in table
+    assert f"traccia {blocked.trace_id}" in table
+
+
+def test_saved_file_name_shows_the_variant(tmp_path) -> None:
+    report = Report("ollama:qwen3:4b-instruct", "v1", "2026-11-16T10:00:00", grounding=False)
+    path = save(report, tmp_path)
+    assert path.name == "20261116T100000_ollama_qwen3_4b-instruct_v1_nogrounding.json"
+
+
+def test_prompts_do_not_mention_tenders_of_the_dataset() -> None:
+    known = known_data()
+    folder = resources.files("gare_agent.agent").joinpath("prompts")
+    for prompt in folder.iterdir():
+        found = citations(prompt.read_text(encoding="utf-8"))
+        assert not set(found.publication_numbers) & known.publication_numbers, prompt.name
+        assert not set(found.tender_ids) & known.tender_ids, prompt.name

@@ -12,6 +12,8 @@ from gare_agent.agent.anthropic_model import AnthropicModel
 from gare_agent.agent.factory import build_model
 from gare_agent.agent.ollama_model import OllamaModel
 from gare_agent.agent.types import (
+    FEEDBACK_PREFIX,
+    Feedback,
     ModelError,
     ModelTurn,
     ToolCall,
@@ -315,3 +317,10 @@ async def test_anthropic_unrelated_type_errors_are_not_hidden() -> None:
     model = AnthropicModel(client=_FakeAnthropic(TypeError("altro errore di programmazione")))
     with pytest.raises(TypeError):
         await model.complete("s", HISTORY, [SPEC])
+
+
+def test_feedback_is_sent_as_a_marked_user_message() -> None:
+    history = [*HISTORY, ModelTurn("Gara 999999-2026.", (), "answer"), Feedback("Controlla.")]
+    expected = f"{FEEDBACK_PREFIX}\nControlla."
+    assert anthropic_model.messages_param(history)[-1] == {"role": "user", "content": expected}
+    assert ollama_model.messages_param("s", history)[-1] == {"role": "user", "content": expected}

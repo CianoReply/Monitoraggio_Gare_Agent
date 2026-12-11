@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+TraceContent = Literal["full", "redacted"]
 
 DEFAULT_AGENT_MODEL = "anthropic:claude-opus-5-5"
 _MODEL_SPEC = re.compile(r"^(anthropic|ollama):[A-Za-z0-9][A-Za-z0-9._:/\-]{0,99}$")
@@ -34,6 +35,10 @@ class Settings(BaseModel):
     agent_model: str = DEFAULT_AGENT_MODEL
     agent_effort: Effort = "medium"
     ollama_url: str = "http://localhost:11434"
+    trace_enabled: bool = True
+    trace_dir: str = Field(default="traces", min_length=1)
+    trace_retention_days: int = Field(default=30, ge=1, le=3650)
+    trace_content: TraceContent = "full"
 
     @field_validator("backend_url")
     @classmethod
@@ -70,4 +75,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         values["agent_effort"] = effort.strip().lower()
     if ollama := env.get("GARE_OLLAMA_URL"):
         values["ollama_url"] = ollama
+    if enabled := env.get("GARE_TRACE_ENABLED"):
+        values["trace_enabled"] = enabled.strip().lower()
+    if trace_dir := env.get("GARE_TRACE_DIR"):
+        values["trace_dir"] = trace_dir.strip()
+    if retention := env.get("GARE_TRACE_RETENTION_DAYS"):
+        values["trace_retention_days"] = retention
+    if content := env.get("GARE_TRACE_CONTENT"):
+        values["trace_content"] = content.strip().lower()
     return Settings.model_validate(values)

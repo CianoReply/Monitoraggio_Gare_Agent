@@ -10,6 +10,7 @@ import httpx
 
 from gare_agent.agent.types import (
     Entry,
+    Feedback,
     ModelError,
     ModelTurn,
     ToolCall,
@@ -17,6 +18,7 @@ from gare_agent.agent.types import (
     ToolSpec,
     Usage,
     UserMessage,
+    feedback_text,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,8 @@ def messages_param(system: str, history: Sequence[Entry]) -> list[dict[str, Any]
     for entry in history:
         if isinstance(entry, UserMessage):
             messages.append({"role": "user", "content": entry.text})
+        elif isinstance(entry, Feedback):
+            messages.append({"role": "user", "content": feedback_text(entry)})
         elif isinstance(entry, ModelTurn):
             message: dict[str, Any] = {"role": "assistant", "content": entry.text}
             if entry.tool_calls:

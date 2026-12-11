@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from gare_agent.agent.grounding import NUMBER, PUBLICATION_NUMBER, citations
 from gare_agent.agent.loop import AgentResult
 
 CASES_PATH = Path(__file__).parent / "cases.yaml"
+DATA_PATH = Path(__file__).parent / "data" / "tenders.json"
 ALLOWED_KEYS = {
     "id",
     "category",
@@ -73,6 +77,40 @@ def load_cases(path: Path = CASES_PATH) -> list[Case]:
     return cases
 
 
+@dataclass(frozen=True)
+class KnownData:
+    publication_numbers: frozenset[str]
+    tender_ids: frozenset[str]
+    cpv_codes: frozenset[str]
+
+
+@cache
+def known_data(path: Path = DATA_PATH) -> KnownData:
+    tenders = json.loads(path.read_text(encoding="utf-8"))["tenders"]
+    return KnownData(
+        publication_numbers=frozenset(t["publication_number"] for t in tenders),
+        tender_ids=frozenset(str(t["id"]) for t in tenders),
+        cpv_codes=frozenset(c for t in tenders for c in t["cpv_codes"]),
+    )
+
+
+def invented(answer: str, question: str, known: KnownData) -> list[str]:
+    cited = citations(answer)
+    asked = set(PUBLICATION_NUMBER.findall(question)) | set(NUMBER.findall(question))
+    found = [
+        n
+        for n in cited.publication_numbers
+        if n not in known.publication_numbers and n not in asked
+    ]
+    found += [f"id {i}" for i in cited.tender_ids if i not in known.tender_ids and i not in asked]
+    found += [
+        f"CPV {c}"
+        for c in cited.cpv_codes
+        if c not in asked and not any(k.startswith(c) for k in known.cpv_codes)
+    ]
+    return found
+
+
 def normalize(text: str) -> str:
     return " ".join(text.replace("\u00a0", " ").replace("\u202f", " ").lower().split())
 
@@ -81,8 +119,11 @@ def _matches_args(actual: Mapping[str, Any], expected: Mapping[str, Any]) -> boo
     return all(str(actual.get(key)) == str(value) for key, value in expected.items())
 
 
-def grade(case: Case, result: AgentResult) -> list[str]:
+def grade(case: Case, result: AgentResult, known: KnownData | None = None) -> list[str]:
     failures: list[str] = []
+    made_up = invented(result.answer, case.question, known or known_data())
+    if made_up:
+        failures.append(f"dati inventati: {', '.join(made_up)}")
     called = result.tool_names
     answer = normalize(result.answer)
     if result.outcome != case.outcome:

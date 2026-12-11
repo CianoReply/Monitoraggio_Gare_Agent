@@ -8,15 +8,18 @@ appaltante italiano raccolte ogni giorno da TED, con punteggio di pertinenza da 
 
 ## Stato
 
-**Fase 3 – Ciclo dell'agente.** Il repository contiene il server MCP `radar-gare` con 5 strumenti
-sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un modello
-locale con Ollama), la riga di comando `gare-agent` e i test di regressione per confrontare i modelli.
+**Fase 3b – Tracce e controllo delle fonti.** Il repository contiene il server MCP `radar-gare` con
+5 strumenti sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un
+modello locale con Ollama), la traccia completa di ogni domanda, il controllo delle fonti prima di
+mostrare una risposta, la riga di comando `gare-agent` e i test di regressione per confrontare modelli
+e prompt.
 
 | Fase | Contenuto | Stato |
 |---|---|---|
 | 1 | Decisioni di progetto | fatta |
 | 2 | Server MCP in sola lettura e test | fatta |
 | 3 | Ciclo dell'agente con modello sostituibile e test di regressione | fatta |
+| 3b | Tracce di ogni azione, controllo delle fonti, prompt v2 | fatta |
 | 4 | Login con account aziendale, collegamento HTTP, tab nel frontend | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
@@ -42,7 +45,9 @@ strumenti che il modello chiede e ripete finché il modello risponde.
 | Parte | File |
 |---|---|
 | Ciclo con i limiti | `src/gare_agent/agent/loop.py` |
-| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v1.md` |
+| Controllo delle fonti | `src/gare_agent/agent/grounding.py` |
+| Tracce | `src/gare_agent/agent/trace.py` |
+| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v2.md` (il `v1` resta per i confronti) |
 | Adattatore Claude (SDK ufficiale `anthropic`) | `src/gare_agent/agent/anthropic_model.py` |
 | Adattatore modello locale (Ollama) | `src/gare_agent/agent/ollama_model.py` |
 | Modello finto per i test | `src/gare_agent/agent/scripted_model.py` |
@@ -50,6 +55,54 @@ strumenti che il modello chiede e ripete finché il modello risponde.
 
 Limiti per ogni domanda (`Limits` in `loop.py`): 8 passaggi del modello, 6 strumenti per passaggio,
 400.000 token, 180 secondi. Se un limite scatta l'agente lo dice con un messaggio in italiano.
+
+### Controllo delle fonti
+
+Prima di mostrare una risposta il ciclo controlla, nel codice e senza chiedere al modello, che ogni
+numero di pubblicazione, ogni id di gara e ogni codice CPV citato compaia nei risultati degli
+strumenti della conversazione, nella domanda o nei parametri usati.
+
+- Se un dato non si trova, il modello riceve un messaggio di controllo con i dati non trovati e ha un
+  solo tentativo per correggersi. Se sbaglia di nuovo, l'utente riceve un messaggio che dice che non
+  è stato possibile dare una risposta affidabile (esito `ungrounded`), mai la risposta con dati inventati.
+- Se il modello risponde senza aver consultato nessuno strumento, riceve una sola volta un promemoria:
+  chiamare lo strumento adatto oppure, se la domanda è fuori ambito, confermare. Se conferma senza
+  strumenti, l'utente riceve la prima risposta (il modello piccolo tende a rispondere al promemoria
+  invece che all'utente).
+- I messaggi di controllo sono marcati come `[Controllo automatico di Radar Gare IT…]`; lo stesso
+  testo dentro i dati delle gare viene neutralizzato.
+- Importi e date non sono ancora controllati: il modello fa somme e calcola periodi, e un controllo
+  rigido bloccherebbe risposte corrette. Da valutare con i dati delle tracce.
+
+### Tracce
+
+Ogni domanda ha un identificativo di traccia (`trace_id`); le domande di una stessa chat condividono
+un `conversation_id`. Ogni passo è un evento JSON numerato (`seq`), una riga per evento, in file
+giornalieri `traces/traces-AAAA-MM-GG.jsonl` che si scrivono solo in aggiunta.
+
+| Evento | Contenuto |
+|---|---|
+| `run_started` | modello, versione del prompt, domanda, strumenti disponibili, limiti |
+| `model_request` / `model_response` | passaggio, motivo di stop, testo, strumenti chiesti con i parametri, token, durata |
+| `tool_call` / `tool_result` | identificativo della chiamata, strumento, parametri, esito, contenuto, impronta `sha256`, durata |
+| `grounding_check` / `feedback` | dati citati, dati non trovati, messaggio di controllo inviato al modello |
+| `guard` | controllo scattato: strumento sconosciuto, troppe chiamate, limiti, rifiuto, dati non trovati |
+| `model_error` | errore del modello |
+| `run_finished` | esito, risposta, strumenti, controlli scattati, token, costo stimato, durata |
+
+Ogni chiamata a uno strumento ha sempre un `tool_call` e un `tool_result` con lo stesso
+identificativo, anche quando il ciclo la rifiuta. Anche le righe di log su stderr riportano il
+`trace_id` della domanda in corso. I file più vecchi della conservazione configurata vengono
+cancellati all'avvio. Con `GARE_TRACE_CONTENT=redacted` domande, risposte e contenuti diventano
+impronta e lunghezza.
+
+```powershell
+.venv\Scripts\gare-agent.exe trace <trace_id>
+```
+
+mostra la traccia passo per passo (`--json` per gli eventi completi).
+
+### Impostazioni Claude
 
 Con Claude il modello predefinito è `claude-opus-5-5` con ragionamento adattivo, `effort` esplicito
 (predefinito `medium`) e il passaggio automatico a un altro modello lato server se la richiesta viene
@@ -73,7 +126,8 @@ Con un modello locale, dopo aver installato Ollama e scaricato il modello:
 .venv\Scripts\gare-agent.exe ask "Cosa è uscito oggi?" --model ollama:qwen3:8b
 ```
 
-`--details` mostra modello, versione del prompt, strumenti usati, token, costo stimato e durata.
+`--details` mostra modello, versione del prompt, strumenti usati, token, costo stimato, durata e
+identificativo di traccia.
 
 ## Sicurezza
 
@@ -95,7 +149,10 @@ Con un modello locale, dopo aver installato Ollama e scaricato il modello:
 - **Rifiuti del modello gestiti:** risposta chiara all'utente, e la conversazione non conserva il
   passaggio rifiutato.
 - **Nessuna domanda nei log a livello INFO:** il log `agent_run` riporta modello, esito, strumenti,
-  token, costo e durata.
+  controlli scattati, token, costo e durata. Domande e risposte stanno solo nelle tracce.
+- **Controllo delle fonti nel codice:** nessuna risposta con numeri di gara, id o CPV che non vengono
+  dai dati arriva all'utente.
+- **Traccia di ogni azione** del modello e degli strumenti, con conservazione limitata.
 
 ## Requisiti
 
@@ -120,6 +177,10 @@ Variabili d'ambiente (esempio in `.env.example`):
 | `GARE_AGENT_MODEL` | `anthropic:claude-opus-5-5` | Modello: `anthropic:<modello>` oppure `ollama:<modello>` |
 | `GARE_AGENT_EFFORT` | `medium` | Impegno di ragionamento per Claude: `low`, `medium`, `high`, `xhigh`, `max` |
 | `GARE_OLLAMA_URL` | `http://localhost:11434` | Indirizzo di Ollama |
+| `GARE_TRACE_ENABLED` | `true` | Scrittura delle tracce |
+| `GARE_TRACE_DIR` | `traces` | Cartella delle tracce |
+| `GARE_TRACE_RETENTION_DAYS` | `30` | Giorni di conservazione delle tracce |
+| `GARE_TRACE_CONTENT` | `full` | `full` con domande e risposte, `redacted` solo impronte |
 
 ## Test
 
@@ -149,16 +210,21 @@ da un backend simulato, quindi il risultato non dipende dal giorno né dal datab
 
 La correzione è automatica, senza un altro modello giudice: controlla gli strumenti chiamati, i testi
 che la risposta deve contenere (per esempio il numero di pubblicazione giusto) e quelli che non deve
-contenere.
+contenere. In più ogni numero di pubblicazione, id o CPV che non esiste nelle 10 gare (né nella
+domanda) boccia il caso come **dato inventato**. Questo controllo usa il dataset, non i risultati
+degli strumenti: è indipendente dal controllo delle fonti dell'agente.
 
 ```powershell
 .venv\Scripts\python.exe -m evals.run --model anthropic:claude-opus-5-5 --model ollama:qwen3:8b
 ```
 
 Opzioni: `--case <id>` e `--category <nome>` per scegliere i casi, `--limit N` per misurare il costo
-su pochi casi, `--repeat N` per ripetere ogni caso. Il risultato è una tabella con i casi superati
-per categoria, i token, il costo stimato e il tempo medio; il dettaglio di ogni risposta va in
-`evals/results/` (fuori da git).
+su pochi casi, `--repeat N` per ripetere ogni caso, `--prompt v1` per una versione precedente del
+prompt, `--no-grounding` per misurare l'agente senza il controllo delle fonti. Il risultato è una
+tabella con i casi superati, le risposte con dati inventati, quelle bloccate dal controllo delle
+fonti, i casi per categoria, i token, il costo stimato e il tempo medio. Il dettaglio di ogni risposta
+va in `evals/results/` e le tracce in `evals/results/traces/` (fuori da git); ogni caso non superato
+riporta il suo `trace_id`.
 
 Con Claude ogni giro costa: prima di un giro completo si misura il costo con `--limit`.
 
@@ -192,7 +258,8 @@ src/gare_agent/
   tools.py           i 5 strumenti, indipendenti da MCP
   mcp_server.py      server MCP che espone gli strumenti
   logging_setup.py   log JSON su stderr
-  agent/             ciclo dell'agente, adattatori dei modelli, prompt, riga di comando
+  agent/             ciclo dell'agente, controllo delle fonti, tracce, adattatori dei modelli,
+                     prompt, riga di comando
 evals/
   cases.yaml         casi di regressione
   data/              gare fittizie dei casi

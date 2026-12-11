@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from datetime import date
@@ -9,8 +10,10 @@ from gare_agent.agent import loop
 from gare_agent.agent.loop import Agent, Limits
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
 from gare_agent.agent.toolbox import connect
+from gare_agent.agent.trace import MemorySink, Tracer
 from gare_agent.agent.types import (
     Entry,
+    Feedback,
     ModelError,
     ModelTurn,
     ToolResults,
@@ -33,15 +36,19 @@ async def _ask(
     *,
     limits: Limits | None = None,
     history: Sequence[Entry] = (),
+    grounding: bool = True,
+    tracer: Tracer | None = None,
 ):
     async with connect(build_server(backend.client())) as toolbox:
-        agent = Agent(model, toolbox, limits=limits, today=lambda: TODAY)
+        agent = Agent(
+            model, toolbox, limits=limits, today=lambda: TODAY, grounding=grounding, tracer=tracer
+        )
         return await agent.ask(question, history)
 
 
 async def test_direct_answer_uses_prompt_tools_and_date(backend: FakeBackend) -> None:
     model = ScriptedModel([answer("Posso aiutarti con le gare.")])
-    result = await _ask(backend, model)
+    result = await _ask(backend, model, grounding=False)
     assert result.outcome == "answer"
     assert result.answer == "Posso aiutarti con le gare."
     assert result.tool_calls == []
@@ -187,17 +194,26 @@ async def test_invalid_questions_never_reach_the_model(
 
 
 async def test_empty_model_answer_gets_a_message(backend: FakeBackend) -> None:
-    result = await _ask(backend, ScriptedModel([answer("")]))
+    result = await _ask(backend, ScriptedModel([answer(""), answer("")]))
     assert result.answer == loop.MSG_EMPTY_ANSWER
 
 
 async def test_history_continues_the_conversation(backend: FakeBackend) -> None:
-    first = await _ask(backend, ScriptedModel([answer("Ciao.")]), "Ciao")
+    first_model = ScriptedModel([call(("get_overview", {})), answer("Ciao.")])
+    first = await _ask(backend, first_model, "Ciao")
     model = ScriptedModel([answer("Ancora qui.")])
-    await _ask(backend, model, "E adesso?", history=first.history)
+    second = await _ask(backend, model, "E adesso?", history=first.history)
     history = model.requests[0].history
-    assert [type(e).__name__ for e in history] == ["UserMessage", "ModelTurn", "UserMessage"]
+    assert [type(e).__name__ for e in history] == [
+        "UserMessage",
+        "ModelTurn",
+        "ToolResults",
+        "ModelTurn",
+        "UserMessage",
+    ]
     assert history[-1] == UserMessage("E adesso?")
+    assert second.answer == "Ancora qui."
+    assert second.guards == []
 
 
 async def test_run_is_logged_without_the_question(backend: FakeBackend, caplog) -> None:
@@ -212,3 +228,165 @@ async def test_run_is_logged_without_the_question(backend: FakeBackend, caplog) 
     assert record.model == "scripted:test"
     assert record.cost_usd == 0.0
     assert "domanda riservata" not in str(record.__dict__)
+
+
+async def test_every_step_is_traced_in_order(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    model = ScriptedModel(
+        [
+            call(("get_tender", {"tender_id": 102}), ("get_overview", {})),
+            answer("La gara 231877-2026 (id 102) è aperta."),
+        ]
+    )
+    result = await _ask(backend, model, "Com'è la gara 102?", tracer=Tracer(sink))
+    events = sink.events
+    assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+    assert {e["trace_id"] for e in events} == {result.trace_id}
+    names = [e["event"] for e in events]
+    assert names[:3] == ["run_started", "model_request", "model_response"]
+    assert names[-4:] == ["model_request", "model_response", "grounding_check", "run_finished"]
+    assert events[0]["question"] == "Com'è la gara 102?"
+    calls = [e for e in events if e["event"] == "tool_call"]
+    results = [e for e in events if e["event"] == "tool_result"]
+    requested = [c["call_id"] for c in events[2]["tool_calls"]]
+    assert sorted(c["call_id"] for c in calls) == sorted(requested)
+    assert sorted(r["call_id"] for r in results) == sorted(requested)
+    tender = next(r for r in results if r["name"] == "get_tender")
+    assert "231877-2026" in tender["content"]
+    assert tender["chars"] == len(tender["content"])
+    assert tender["is_error"] is False
+    assert events[-2]["passed"] is True
+    finished = events[-1]
+    assert finished["outcome"] == "answer"
+    assert finished["answer"] == result.answer
+    assert finished["tools"] == ["get_tender", "get_overview"]
+
+
+async def test_chat_turns_share_the_conversation_id(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    async with connect(build_server(backend.client())) as toolbox:
+        agent = Agent(
+            ScriptedModel([answer("Ciao."), answer("Ciao."), answer("Sì."), answer("Sì.")]),
+            toolbox,
+            today=lambda: TODAY,
+            tracer=Tracer(sink),
+        )
+        first = await agent.ask("Ciao", conversation_id="conv-1")
+        second = await agent.ask("Ci sei?", first.history, conversation_id="conv-1")
+    assert first.trace_id != second.trace_id
+    assert {e["conversation_id"] for e in sink.events} == {"conv-1"}
+    assert first.conversation_id == "conv-1"
+
+
+async def test_rejected_calls_are_traced_as_guards(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    model = ScriptedModel(
+        [
+            call(("delete_tender", {}), ("get_overview", {}), ("get_overview", {})),
+            answer("Fatto."),
+        ]
+    )
+    result = await _ask(backend, model, limits=Limits(max_calls_per_round=2), tracer=Tracer(sink))
+    guards = [e for e in sink.events if e["event"] == "guard"]
+    assert [g["kind"] for g in guards] == ["unknown_tool", "too_many_calls"]
+    assert result.guards == ["unknown_tool", "too_many_calls"]
+    results = [e for e in sink.events if e["event"] == "tool_result"]
+    assert len(results) == 3
+    assert [r["executed"] for r in results if r["is_error"]] == [False, False]
+
+
+async def test_invented_tender_gets_one_correction(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    model = ScriptedModel(
+        [
+            call(("get_tender", {"tender_id": 102})),
+            answer("C'è anche la gara 999999-2026."),
+            answer("La gara 231877-2026 è l'unica che ho trovato."),
+        ]
+    )
+    result = await _ask(backend, model, tracer=Tracer(sink))
+    assert result.outcome == "answer"
+    assert result.answer == "La gara 231877-2026 è l'unica che ho trovato."
+    assert result.guards == ["grounding_retry"]
+    feedback = model.requests[2].history[-1]
+    assert isinstance(feedback, Feedback)
+    assert "999999-2026" in feedback.text
+    checks = [e for e in sink.events if e["event"] == "grounding_check"]
+    assert [c["passed"] for c in checks] == [False, True]
+    assert checks[0]["unknown"]["publication_numbers"] == ["999999-2026"]
+    assert any(e["event"] == "feedback" for e in sink.events)
+
+
+async def test_repeated_invention_is_never_shown(backend: FakeBackend) -> None:
+    model = ScriptedModel(
+        [
+            call(("get_tender", {"tender_id": 102})),
+            answer("Gara 999999-2026."),
+            answer("Confermo: gara 999999-2026."),
+        ]
+    )
+    history = [UserMessage("prima"), ModelTurn("ok", (), "answer")]
+    result = await _ask(backend, model, history=history)
+    assert result.outcome == "ungrounded"
+    assert result.answer == loop.MSG_UNGROUNDED
+    assert "999999" not in result.answer
+    assert result.guards == ["grounding_retry", "ungrounded"]
+    assert result.history == history
+
+
+async def test_answer_without_tools_is_sent_back_once(backend: FakeBackend) -> None:
+    model = ScriptedModel(
+        [
+            answer("Non ci sono gare di cybersecurity."),
+            call(("search_tenders", {"text": "cybersecurity"})),
+            answer("Ho cercato: nessuna gara trovata."),
+        ]
+    )
+    result = await _ask(backend, model, "Gare di cybersecurity?")
+    assert result.answer == "Ho cercato: nessuna gara trovata."
+    assert result.tool_names == ["search_tenders"]
+    assert result.guards == ["no_tools_nudge"]
+    feedback = model.requests[1].history[-1]
+    assert isinstance(feedback, Feedback)
+    assert "strumento" in feedback.text
+
+
+async def test_out_of_scope_answer_is_confirmed_after_the_reminder(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    model = ScriptedModel(
+        [
+            answer("Posso aiutarti solo con le gare."),
+            answer("Hai ragione, ho risposto senza consultare strumenti."),
+        ]
+    )
+    result = await _ask(backend, model, "Scrivimi una poesia", tracer=Tracer(sink))
+    assert result.outcome == "answer"
+    assert result.answer == "Posso aiutarti solo con le gare."
+    assert result.tool_calls == []
+    assert result.guards == ["no_tools_nudge"]
+    assert len(model.requests) == 2
+    assert [e["event"] for e in sink.events][-2:] == ["nudge_confirmed", "run_finished"]
+
+
+async def test_invented_tender_without_tools_is_blocked(backend: FakeBackend) -> None:
+    model = ScriptedModel([answer("Id 123456, TED-123456789, Azienda X")] * 2)
+    result = await _ask(backend, model, "Quali gare stiamo seguendo?")
+    assert result.outcome == "ungrounded"
+    assert "123456" not in result.answer
+
+
+async def test_grounding_can_be_switched_off_for_comparisons(backend: FakeBackend) -> None:
+    model = ScriptedModel([answer("Gara 999999-2026.")])
+    result = await _ask(backend, model, grounding=False)
+    assert result.outcome == "answer"
+    assert result.guards == []
+
+
+async def test_redacted_traces_do_not_contain_the_question(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    model = ScriptedModel([call(("get_overview", {})), answer("Tutto tranquillo.")])
+    await _ask(backend, model, "domanda riservata", tracer=Tracer(sink, content="redacted"))
+    dump = json.dumps(sink.events, ensure_ascii=False)
+    assert "domanda riservata" not in dump
+    assert "Tutto tranquillo" not in dump
+    assert "get_overview" in dump

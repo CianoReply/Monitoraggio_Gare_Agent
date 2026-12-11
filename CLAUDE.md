@@ -17,7 +17,8 @@ backend Monitoraggio_Gare_BE, ciclo dell'agente con modello sostituibile e test 
 | Lint e formato | `.venv\Scripts\ruff.exe check .` e `.venv\Scripts\ruff.exe format .` |
 | Server MCP | `.venv\Scripts\python.exe -m gare_agent.mcp_server` |
 | Agente | `.venv\Scripts\gare-agent.exe ask "domanda" --details` |
-| Test di regressione | `.venv\Scripts\python.exe -m evals.run --model <modello> [--limit N]` |
+| Test di regressione | `.venv\Scripts\python.exe -m evals.run --model <modello> [--limit N] [--prompt vN] [--no-grounding]` |
+| Traccia di una domanda | `.venv\Scripts\gare-agent.exe trace <trace_id>` |
 
 ## Regole
 - Sola lettura: il client del backend non deve mai avere metodi di scrittura (AG-002). Motivo: sicurezza.
@@ -29,6 +30,8 @@ backend Monitoraggio_Gare_BE, ciclo dell'agente con modello sostituibile e test 
 - I test non usano la rete; ogni strumento ha test per risposta corretta, errori e input non validi.
 - Il ciclo esegue solo gli strumenti elencati dal server `radar-gare`; i limiti stanno in `Limits` (AG-011).
 - Il prompt di sistema non si modifica: si crea una nuova versione in `agent/prompts/` (AG-010).
+- Ogni nuovo passo del ciclo emette un evento di traccia; ogni `tool_call` ha il suo `tool_result` (AG-014).
+- Il controllo delle fonti resta attivo nell'agente; `grounding=False` solo nei test di regressione (AG-015).
 - Ogni cambio di modello, prompt o strumenti passa dai test di regressione in `evals/`; con Claude costano: misurare prima con `--limit` e chiedere l'accordo dell'utente.
 - I casi di regressione usano solo le gare di `evals/data/tenders.json`.
 - `anthropic` si importa solo dentro `anthropic_model.py`, caricato quando serve: l'import è lento.

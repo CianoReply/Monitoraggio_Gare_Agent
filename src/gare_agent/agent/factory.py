@@ -3,10 +3,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
 
 from gare_agent.agent.loop import Agent, Limits, rome_today
 from gare_agent.agent.ollama_model import OllamaModel
+from gare_agent.agent.prompt import PROMPT_VERSION
 from gare_agent.agent.toolbox import connect
+from gare_agent.agent.trace import JsonlSink, NullSink, Tracer
 from gare_agent.agent.types import ModelAdapter
 from gare_agent.backend_client import BackendClient
 from gare_agent.config import Effort, Settings
@@ -26,6 +29,13 @@ def build_model(spec: str, settings: Settings, effort: Effort | None = None) -> 
     raise ValueError("Fornitore non supportato: usare anthropic oppure ollama")
 
 
+def build_tracer(settings: Settings, directory: Path | None = None) -> Tracer:
+    if not settings.trace_enabled:
+        return Tracer(NullSink())
+    sink = JsonlSink(directory or Path(settings.trace_dir), settings.trace_retention_days)
+    return Tracer(sink, settings.trace_content)
+
+
 @asynccontextmanager
 async def open_agent(
     settings: Settings,
@@ -35,10 +45,22 @@ async def open_agent(
     limits: Limits | None = None,
     backend: BackendClient | None = None,
     today: Callable[[], date] = rome_today,
+    tracer: Tracer | None = None,
+    prompt_version: str = PROMPT_VERSION,
+    grounding: bool = True,
 ) -> AsyncIterator[Agent]:
+    tracer = tracer or build_tracer(settings)
     adapter = model or build_model(settings.agent_model, settings, effort)
     try:
         async with connect(build_server(backend or BackendClient(settings))) as toolbox:
-            yield Agent(adapter, toolbox, limits=limits, today=today)
+            yield Agent(
+                adapter,
+                toolbox,
+                limits=limits,
+                today=today,
+                prompt_version=prompt_version,
+                tracer=tracer,
+                grounding=grounding,
+            )
     finally:
         await adapter.aclose()

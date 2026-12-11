@@ -74,7 +74,7 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 
 ## AG-010 – Prompt di sistema versionato
 - **Contesto:** il comportamento dell'agente dipende dal prompt quanto dal modello.
-- **Decisione:** il prompt è un file (`agent/prompts/system_v1.md`); ogni modifica crea una nuova versione, registrata nei log e nei risultati dei test di regressione.
+- **Decisione:** il prompt è un file (`agent/prompts/system_v1.md`, `system_v2.md`, …); ogni modifica crea una nuova versione, registrata nei log, nelle tracce e nei risultati dei test di regressione. Il v2 aggiunge una procedura passo per passo, la differenza tra id e numero di pubblicazione e un calendario calcolato dal codice (oggi, domani, settimana, mese).
 - **Motivazione:** si può confrontare una versione con l'altra e tornare indietro.
 - **Conseguenze:** prima di adottare una nuova versione si rieseguono i test di regressione sui modelli in uso.
 
@@ -96,6 +96,18 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 - **Motivazione:** il modello riceve un formato unico e non deve fare conti con i fusi.
 - **Conseguenze:** nuova dipendenza `tzdata`, che su Windows e in alcune immagini Docker serve per conoscere il fuso Europe/Rome. Nessuna modifica al backend.
 
+## AG-014 – Traccia di ogni azione dell'agente
+- **Contesto:** per capire un errore serve vedere cosa ha chiesto il modello, cosa hanno restituito gli strumenti e quali controlli sono scattati, nell'ordine in cui è successo.
+- **Decisione:** ogni domanda ha un `trace_id`, ogni chat un `conversation_id`; ogni passo (richiesta e risposta del modello, chiamata e risultato di ogni strumento, controlli, esito) è un evento JSON numerato, scritto solo in aggiunta in un file al giorno. Conservazione e contenuto sono configurabili; le righe di log riportano il `trace_id`. Il formato è pensato per essere inviato in seguito a una piattaforma di osservabilità compatibile con OpenTelemetry.
+- **Motivazione:** risalire a un errore senza ripetere la domanda; trasformare un errore reale in un nuovo caso di regressione.
+- **Conseguenze:** conservazione decisa a 30 giorni con domande e risposte complete. Con il login aziendale le tracce conterranno anche l'utente: si rivedrà allora se cambiare conservazione o contenuto. Se il disco non è scrivibile l'agente continua a rispondere e scrive un errore nel log.
+
+## AG-015 – Controllo delle fonti nel codice, non solo nel prompt
+- **Contesto:** nei test di regressione il modello locale ha inventato gare (numeri, id e CPV inesistenti) e ha risposto senza consultare gli strumenti. Il prompt da solo non basta, soprattutto con modelli piccoli.
+- **Decisione:** prima di mostrare una risposta il ciclo controlla che numeri di pubblicazione, id e CPV citati vengano dai risultati degli strumenti, dalla domanda o dai parametri usati. Un solo tentativo di correzione, poi un messaggio onesto (esito `ungrounded`). Una risposta data senza strumenti riceve una sola volta un promemoria; se il modello conferma senza strumenti, si mostra la prima risposta. Si può disattivare solo nei test di regressione, per misurarne l'effetto.
+- **Motivazione:** il controllo è deterministico e vale per ogni modello. Un database vettoriale (RAG) non risolve questo problema: i dati c'erano, il modello non li ha cercati. Il RAG resta utile per la ricerca per significato e per i documenti di gara (Fase 5).
+- **Conseguenze:** qualche passaggio in più del modello quando scatta un controllo. Importi e date non sono controllati, perché il modello fa somme e calcola periodi: da valutare con i dati delle tracce.
+
 ## Punti aperti
 
 | # | Punto | Chi decide |
@@ -107,3 +119,5 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 | P5 | ~~Formato unico delle date~~: risolto dall'agente (AG-013) | – |
 | P6 | Installazione di Ollama e scelta del modello locale da provare | Utente |
 | P7 | Accesso all'API di Claude per i test di regressione | Responsabili del progetto |
+| P8 | ~~Conservazione delle tracce~~: deciso 30 giorni con domande e risposte complete, da rivedere con il login aziendale (AG-014) | – |
+| P9 | Ricerca per significato con un database vettoriale: deciso di farla, nel backend. Richiesta inviata al team | Team del backend |

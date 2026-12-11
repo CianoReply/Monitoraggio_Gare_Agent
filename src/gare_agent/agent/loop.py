@@ -4,15 +4,18 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from typing import Literal
 
+from gare_agent.agent.grounding import NO_TOOLS_FEEDBACK, check_answer
 from gare_agent.agent.pricing import estimate_cost_usd
 from gare_agent.agent.prompt import PROMPT_VERSION, system_prompt
 from gare_agent.agent.toolbox import Toolbox
+from gare_agent.agent.trace import NullSink, Trace, Tracer, digest
 from gare_agent.agent.types import (
     Entry,
+    Feedback,
     ModelAdapter,
     ModelError,
     ModelTurn,
@@ -22,6 +25,7 @@ from gare_agent.agent.types import (
     Usage,
     UserMessage,
 )
+from gare_agent.logging_setup import current_trace
 from gare_agent.text import ROME
 
 logger = logging.getLogger(__name__)
@@ -35,9 +39,11 @@ Outcome = Literal[
     "timeout",
     "model_error",
     "invalid_question",
+    "ungrounded",
 ]
 
 MAX_QUESTION_CHARS = 4000
+MAX_TRACED_NAME = 100
 
 MSG_EMPTY_QUESTION = "Scrivi una domanda sulle gare."
 MSG_LONG_QUESTION = f"La domanda è troppo lunga: massimo {MAX_QUESTION_CHARS} caratteri."
@@ -60,6 +66,11 @@ MSG_LIMIT_TOKENS = (
 MSG_TIMEOUT = "La risposta sta richiedendo troppo tempo. Riprova tra poco o restringi la domanda."
 MSG_UNKNOWN_TOOL = "Strumento non disponibile. Usa solo gli strumenti elencati."
 MSG_TOO_MANY_CALLS = "Troppe chiamate nello stesso passaggio: questa non è stata eseguita."
+MSG_UNGROUNDED = (
+    "Non riesco a darti una risposta affidabile: la bozza citava dati che non risultano "
+    "dalle fonti di Radar Gare IT. Prova a riformulare la domanda o a indicare la gara "
+    "che ti interessa."
+)
 
 
 @dataclass(frozen=True)
@@ -84,7 +95,10 @@ class AgentResult:
     outcome: Outcome
     model: str
     prompt_version: str
+    trace_id: str = ""
+    conversation_id: str = ""
     tool_calls: list[ToolCallRecord] = field(default_factory=list)
+    guards: list[str] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     rounds: int = 0
     elapsed_ms: int = 0
@@ -103,6 +117,10 @@ def rome_today() -> date:
     return datetime.now(ROME).date()
 
 
+def _elapsed_ms(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+
 class Agent:
     def __init__(
         self,
@@ -112,103 +130,291 @@ class Agent:
         limits: Limits | None = None,
         today: Callable[[], date] = rome_today,
         prompt_version: str = PROMPT_VERSION,
+        tracer: Tracer | None = None,
+        grounding: bool = True,
     ) -> None:
         self._model = model
         self._toolbox = toolbox
         self._limits = limits or Limits()
         self._today = today
         self._prompt_version = prompt_version
+        self._tracer = tracer or Tracer(NullSink())
+        self._grounding = grounding
         self._allowed = {spec.name for spec in toolbox.specs}
 
-    async def ask(self, question: str, history: Sequence[Entry] = ()) -> AgentResult:
+    async def ask(
+        self,
+        question: str,
+        history: Sequence[Entry] = (),
+        *,
+        conversation_id: str | None = None,
+    ) -> AgentResult:
         started = time.perf_counter()
+        trace = self._tracer.start(conversation_id)
+        token = current_trace.set(trace.trace_id)
+        try:
+            return await self._ask(question, history, trace, started)
+        finally:
+            current_trace.reset(token)
+
+    async def _ask(
+        self, question: str, history: Sequence[Entry], trace: Trace, started: float
+    ) -> AgentResult:
         result = AgentResult(
             answer="",
             outcome="answer",
             model=self._model.label,
             prompt_version=self._prompt_version,
+            trace_id=trace.trace_id,
+            conversation_id=trace.conversation_id,
             history=list(history),
         )
         question = (question or "").strip()
+        trace.emit(
+            "run_started",
+            model=result.model,
+            prompt_version=result.prompt_version,
+            grounding=self._grounding,
+            question=question,
+            history_entries=len(history),
+            tools=sorted(self._allowed),
+            limits=asdict(self._limits),
+        )
         if not question or len(question) > MAX_QUESTION_CHARS:
+            self._guard(result, trace, "invalid_question", 0, chars=len(question))
             result.outcome = "invalid_question"
             result.answer = MSG_EMPTY_QUESTION if not question else MSG_LONG_QUESTION
-            return self._finish(result, started)
+            return self._finish(result, trace, started)
         entries: list[Entry] = [*history, UserMessage(question)]
         try:
             async with asyncio.timeout(self._limits.timeout_seconds):
-                await self._run(entries, result)
+                await self._run(entries, result, trace)
         except TimeoutError:
+            self._guard(result, trace, "timeout", result.rounds)
             result.outcome = "timeout"
             result.answer = MSG_TIMEOUT
         except ModelError as exc:
             result.outcome = "model_error"
             result.answer = exc.message
-        return self._finish(result, started)
+        return self._finish(result, trace, started)
 
-    async def _run(self, entries: list[Entry], result: AgentResult) -> None:
+    async def _run(self, entries: list[Entry], result: AgentResult, trace: Trace) -> None:
         system = system_prompt(self._today(), self._prompt_version)
         specs = self._toolbox.specs
-        for _ in range(self._limits.max_rounds):
-            turn = await self._model.complete(system, entries, specs)
-            result.rounds += 1
-            result.usage.add(turn.usage)
+        nudged_text: str | None = None
+        for round_index in range(1, self._limits.max_rounds + 1):
+            turn = await self._complete(system, entries, specs, result, trace, round_index)
             if turn.stop == "refusal":
+                self._guard(result, trace, "refusal", round_index)
                 result.outcome = "refusal"
                 result.answer = MSG_REFUSAL
                 return
             if turn.stop == "max_tokens":
+                self._guard(result, trace, "max_tokens", round_index)
                 result.outcome = "max_tokens"
                 result.answer = MSG_MAX_TOKENS
                 return
             entries.append(turn)
-            if not turn.tool_calls:
-                result.answer = turn.text or MSG_EMPTY_ANSWER
+            if turn.tool_calls:
+                if self._over_budget(result, trace, round_index):
+                    return
+                entries.append(ToolResults(await self._execute(turn, result, trace, round_index)))
+                continue
+            feedback = self._review(turn, entries, result, trace, round_index)
+            if feedback is None:
+                text = turn.text
+                if nudged_text is not None and not result.tool_calls:
+                    text = nudged_text
+                    trace.emit("nudge_confirmed", round=round_index, answer=text)
+                result.answer = text or MSG_EMPTY_ANSWER
                 result.history = entries
                 return
-            if result.usage.total > self._limits.max_total_tokens:
-                result.outcome = "limit_tokens"
-                result.answer = MSG_LIMIT_TOKENS
+            if result.outcome == "ungrounded" or self._over_budget(result, trace, round_index):
                 return
-            entries.append(ToolResults(await self._execute(turn, result)))
+            if feedback == NO_TOOLS_FEEDBACK:
+                nudged_text = turn.text
+            entries.append(Feedback(feedback))
+            trace.emit("feedback", round=round_index, feedback=feedback)
+        self._guard(result, trace, "limit_rounds", self._limits.max_rounds)
         result.outcome = "limit_rounds"
         result.answer = MSG_LIMIT_ROUNDS
 
-    async def _execute(self, turn: ModelTurn, result: AgentResult) -> tuple[ToolResult, ...]:
+    async def _complete(
+        self,
+        system: str,
+        entries: list[Entry],
+        specs: list,
+        result: AgentResult,
+        trace: Trace,
+        round_index: int,
+    ) -> ModelTurn:
+        trace.emit("model_request", round=round_index, entries=len(entries))
+        started = time.perf_counter()
+        try:
+            turn = await self._model.complete(system, entries, specs)
+        except ModelError as exc:
+            trace.emit(
+                "model_error",
+                round=round_index,
+                message=exc.message,
+                elapsed_ms=_elapsed_ms(started),
+            )
+            raise
+        result.rounds += 1
+        result.usage.add(turn.usage)
+        trace.emit(
+            "model_response",
+            round=round_index,
+            stop=turn.stop,
+            text=turn.text,
+            tool_calls=[
+                {"call_id": c.id, "name": c.name[:MAX_TRACED_NAME], "arguments": c.arguments}
+                for c in turn.tool_calls
+            ],
+            usage=asdict(turn.usage),
+            elapsed_ms=_elapsed_ms(started),
+        )
+        return turn
+
+    def _review(
+        self,
+        turn: ModelTurn,
+        entries: list[Entry],
+        result: AgentResult,
+        trace: Trace,
+        round_index: int,
+    ) -> str | None:
+        if not self._grounding:
+            return None
+        report = check_answer(turn.text, entries)
+        trace.emit(
+            "grounding_check",
+            round=round_index,
+            passed=report.ok,
+            used_tools=report.used_tools,
+            cited=report.cited.as_dict(),
+            unknown=report.unknown.as_dict(),
+        )
+        if not report.ok:
+            if "grounding_retry" in result.guards:
+                self._guard(
+                    result, trace, "ungrounded", round_index, unknown=report.unknown.as_dict()
+                )
+                result.outcome = "ungrounded"
+                result.answer = MSG_UNGROUNDED
+                return ""
+            self._guard(
+                result, trace, "grounding_retry", round_index, unknown=report.unknown.as_dict()
+            )
+            return report.feedback()
+        if not report.used_tools and "no_tools_nudge" not in result.guards:
+            self._guard(result, trace, "no_tools_nudge", round_index)
+            return NO_TOOLS_FEEDBACK
+        return None
+
+    def _over_budget(self, result: AgentResult, trace: Trace, round_index: int) -> bool:
+        if result.usage.total <= self._limits.max_total_tokens:
+            return False
+        self._guard(result, trace, "limit_tokens", round_index, total_tokens=result.usage.total)
+        result.outcome = "limit_tokens"
+        result.answer = MSG_LIMIT_TOKENS
+        return True
+
+    async def _execute(
+        self, turn: ModelTurn, result: AgentResult, trace: Trace, round_index: int
+    ) -> tuple[ToolResult, ...]:
         allowed_calls = turn.tool_calls[: self._limits.max_calls_per_round]
         extra_calls = turn.tool_calls[self._limits.max_calls_per_round :]
-        outcomes = await asyncio.gather(*(self._call(c) for c in allowed_calls))
+        outcomes = await asyncio.gather(
+            *(self._call(c, result, trace, round_index) for c in allowed_calls)
+        )
         for call, (tool_result, elapsed_ms) in zip(allowed_calls, outcomes, strict=True):
             result.tool_calls.append(
                 ToolCallRecord(call.name, dict(call.arguments), tool_result.is_error, elapsed_ms)
             )
-        skipped = [ToolResult(c.id, c.name, MSG_TOO_MANY_CALLS, is_error=True) for c in extra_calls]
+        skipped = []
+        if extra_calls:
+            self._guard(
+                result,
+                trace,
+                "too_many_calls",
+                round_index,
+                skipped=[c.name[:MAX_TRACED_NAME] for c in extra_calls],
+            )
+        for call in extra_calls:
+            self._trace_call(trace, round_index, call)
+            tool_result = ToolResult(call.id, call.name, MSG_TOO_MANY_CALLS, is_error=True)
+            self._trace_result(trace, round_index, tool_result, 0, executed=False)
+            skipped.append(tool_result)
         return tuple(r for r, _ in outcomes) + tuple(skipped)
 
-    async def _call(self, call: ToolCall) -> tuple[ToolResult, int]:
+    async def _call(
+        self, call: ToolCall, result: AgentResult, trace: Trace, round_index: int
+    ) -> tuple[ToolResult, int]:
         started = time.perf_counter()
+        self._trace_call(trace, round_index, call)
         if call.name not in self._allowed:
-            logger.warning("unknown_tool_requested", extra={"tool": call.name[:100]})
+            name = call.name[:MAX_TRACED_NAME]
+            self._guard(result, trace, "unknown_tool", round_index, tool=name)
+            logger.warning("unknown_tool_requested", extra={"tool": name})
             tool_result = ToolResult(call.id, call.name, MSG_UNKNOWN_TOOL, is_error=True)
+            executed = False
         else:
             tool_result = await self._toolbox.call(call.id, call.name, call.arguments)
-        return tool_result, round((time.perf_counter() - started) * 1000)
+            executed = True
+        elapsed_ms = _elapsed_ms(started)
+        self._trace_result(trace, round_index, tool_result, elapsed_ms, executed=executed)
+        return tool_result, elapsed_ms
 
-    def _finish(self, result: AgentResult, started: float) -> AgentResult:
-        result.elapsed_ms = round((time.perf_counter() - started) * 1000)
-        logger.info(
-            "agent_run",
-            extra={
-                "model": result.model,
-                "prompt_version": result.prompt_version,
-                "outcome": result.outcome,
-                "rounds": result.rounds,
-                "tools": result.tool_names,
-                "input_tokens": result.usage.input_tokens,
-                "output_tokens": result.usage.output_tokens,
-                "cache_read_tokens": result.usage.cache_read_tokens,
-                "cost_usd": result.cost_usd,
-                "elapsed_ms": result.elapsed_ms,
-            },
+    @staticmethod
+    def _trace_call(trace: Trace, round_index: int, call: ToolCall) -> None:
+        trace.emit(
+            "tool_call",
+            round=round_index,
+            call_id=call.id,
+            name=call.name[:MAX_TRACED_NAME],
+            arguments=call.arguments,
         )
+
+    @staticmethod
+    def _trace_result(
+        trace: Trace, round_index: int, tool_result: ToolResult, elapsed_ms: int, *, executed: bool
+    ) -> None:
+        trace.emit(
+            "tool_result",
+            round=round_index,
+            call_id=tool_result.call_id,
+            name=tool_result.name[:MAX_TRACED_NAME],
+            executed=executed,
+            is_error=tool_result.is_error,
+            chars=len(tool_result.content),
+            sha256=digest(tool_result.content),
+            content=tool_result.content,
+            elapsed_ms=elapsed_ms,
+        )
+
+    @staticmethod
+    def _guard(
+        result: AgentResult, trace: Trace, kind: str, round_index: int, **detail: object
+    ) -> None:
+        result.guards.append(kind)
+        trace.emit("guard", kind=kind, round=round_index, **detail)
+
+    def _finish(self, result: AgentResult, trace: Trace, started: float) -> AgentResult:
+        result.elapsed_ms = _elapsed_ms(started)
+        summary = {
+            "model": result.model,
+            "prompt_version": result.prompt_version,
+            "outcome": result.outcome,
+            "rounds": result.rounds,
+            "tools": result.tool_names,
+            "guards": result.guards,
+            "input_tokens": result.usage.input_tokens,
+            "output_tokens": result.usage.output_tokens,
+            "cache_read_tokens": result.usage.cache_read_tokens,
+            "cost_usd": result.cost_usd,
+            "elapsed_ms": result.elapsed_ms,
+        }
+        trace.emit("run_finished", answer=result.answer, **summary)
+        logger.info("agent_run", extra=summary | {"trace_ok": not trace.write_failed})
         return result
