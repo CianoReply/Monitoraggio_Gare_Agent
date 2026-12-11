@@ -3,7 +3,8 @@ from datetime import date
 import httpx
 import pytest
 
-from gare_agent.backend_client import InvalidRequestError, NotFoundError
+from gare_agent import tools
+from gare_agent.backend_client import BackendUnavailableError, InvalidRequestError, NotFoundError
 from gare_agent.text import ELLIPSIS
 from gare_agent.tools import (
     DESCRIPTION_LEN,
@@ -11,7 +12,7 @@ from gare_agent.tools import (
     PAGE_SIZE,
     GareTools,
 )
-from tests.fake_backend import FakeBackend, contract_example, fixture
+from tests.fake_backend import FakeBackend, contract_example, error, fixture
 
 pytestmark = pytest.mark.anyio
 
@@ -35,6 +36,7 @@ async def test_search_maps_filters_and_summarizes(backend: FakeBackend) -> None:
     params = dict(backend.requests[0].url.params)
     assert params == {
         "q": "cloud",
+        "mode": "hybrid",
         "min_score": "3",
         "cpv": "72",
         "deadline_from": "2026-01-01",
@@ -47,6 +49,8 @@ async def test_search_maps_filters_and_summarizes(backend: FakeBackend) -> None:
     }
     assert result["total"] == 1
     assert result["pages"] == 1
+    assert result["search_mode"] == "hybrid"
+    assert "user_notices" not in result
     item = result["items"][0]
     assert item == {
         "id": 101,
@@ -65,7 +69,6 @@ async def test_search_without_filters_sends_only_defaults(backend: FakeBackend) 
     async with backend.client() as client:
         await GareTools(client).search_tenders(text="   ")
     assert dict(backend.requests[0].url.params) == {
-        "sort": "relevance",
         "page": "1",
         "page_size": str(PAGE_SIZE),
     }
@@ -243,3 +246,58 @@ async def test_get_overview(backend: FakeBackend) -> None:
         "last_run_at": "2026-10-15 06:03",
         "next_run_at": "2026-10-16 06:00",
     }
+
+
+def _page(*items: dict, **extra) -> httpx.Response:
+    body = {"items": list(items), "total": len(items), "page": 1, "page_size": PAGE_SIZE}
+    return httpx.Response(200, json=body | extra)
+
+
+async def test_search_by_meaning_passes_similarity_and_missing_vectors() -> None:
+    tender = contract_example("/tenders")["items"][0] | {"similarity": 0.81234, "match": "both"}
+    backend = FakeBackend({"/tenders": lambda request: _page(tender, not_embedded=2)})
+    async with backend.client() as client:
+        result = await GareTools(client).search_tenders(text="sicurezza informatica")
+    assert dict(backend.requests[0].url.params)["mode"] == "hybrid"
+    assert result["search_mode"] == "hybrid"
+    assert result["items"][0]["similarity"] == 0.812
+    assert result["items"][0]["match"] == "both"
+    assert result["not_embedded"] == 2
+    assert result["user_notices"] == [tools.NOTE_NOT_EMBEDDED]
+
+
+@pytest.mark.parametrize("text", ["228503-2026", "228503", " 2026 "])
+async def test_publication_numbers_are_searched_as_text(backend: FakeBackend, text: str) -> None:
+    async with backend.client() as client:
+        result = await GareTools(client).search_tenders(text=text)
+    assert "mode" not in dict(backend.requests[0].url.params)
+    assert result["search_mode"] == "text"
+
+
+async def test_search_falls_back_to_words_when_meaning_is_unavailable() -> None:
+    tender = contract_example("/tenders")["items"][0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("mode") == "hybrid":
+            return error(503, "semantic_search_unavailable", "Non disponibile.")
+        return _page(tender)
+
+    backend = FakeBackend({"/tenders": handler})
+    async with backend.client() as client:
+        result = await GareTools(client).search_tenders(text="cloud", sort="deadline")
+    first, second = (dict(r.url.params) for r in backend.requests)
+    assert first["mode"] == "hybrid"
+    assert "mode" not in second
+    assert second["sort"] == "deadline"
+    assert result["search_mode"] == "text"
+    assert result["user_notices"] == [tools.NOTE_TEXT_ONLY]
+    assert next(iter(result)) == "user_notices"
+    assert result["total"] == 1
+
+
+async def test_other_server_errors_are_not_hidden_by_the_fallback() -> None:
+    backend = FakeBackend({"/tenders": lambda request: error(503, "db_down", "Database giù.")})
+    async with backend.client() as client:
+        with pytest.raises(BackendUnavailableError):
+            await GareTools(client).search_tenders(text="cloud")
+    assert len(backend.requests) == 1

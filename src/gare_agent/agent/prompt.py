@@ -4,7 +4,7 @@ import calendar
 from datetime import date, timedelta
 from importlib import resources
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 _WEEKDAYS = ("lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica")
 _MONTHS = (

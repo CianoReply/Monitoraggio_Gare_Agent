@@ -7,12 +7,14 @@ import pytest
 
 from evals.backend import EvalBackend
 from evals.grading import Case, grade, invented, known_data, load_cases, normalize
-from evals.run import Report, markdown, run_case, run_suite, save
+from evals.run import Report, markdown, model_options, run_case, run_suite, save
 from gare_agent import mcp_server
+from gare_agent import tools as tools_module
 from gare_agent.agent.grounding import citations
 from gare_agent.agent.loop import AgentResult, ToolCallRecord
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
 from gare_agent.agent.trace import MemorySink, Tracer
+from gare_agent.config import Settings
 from gare_agent.mcp_server import TOOL_NAMES
 from gare_agent.tools import GareTools
 from tests.fake_backend import contract_example, fixture
@@ -224,3 +226,37 @@ def test_prompts_and_tools_do_not_mention_tenders_of_the_dataset() -> None:
         found = citations(text)
         assert not set(found.publication_numbers) & known.publication_numbers, name
         assert not set(found.tender_ids) & known.tender_ids, name
+
+
+def test_label_and_file_show_the_model_options(tmp_path) -> None:
+    quiet = Settings(ollama_think=False)
+    assert model_options("ollama:qwen", quiet) == "ragionamento spento"
+    assert model_options("ollama:qwen", Settings(ollama_think=True)) == "ragionamento acceso"
+    assert model_options("ollama:qwen", Settings()) == ""
+    assert model_options("anthropic:claude-opus-5-5", Settings(), "high") == "effort high"
+    report = Report("ollama:qwen", "v3", "2026-11-16T10:00:00", options="ragionamento spento")
+    assert report.label == "ollama:qwen · prompt v3 · ragionamento spento"
+    assert save(report, tmp_path).name == "20261116T100000_ollama_qwen_v3_ragionamento-spento.json"
+
+
+async def test_dataset_search_by_meaning_and_fallback() -> None:
+    backend = EvalBackend()
+    async with backend.client() as client:
+        tools = GareTools(client)
+        attacks = await tools.search_tenders(text="attacchi informatici")
+        assert _numbers(attacks["items"]) == {"700103-2026"}
+        assert attacks["items"][0]["match"] == "semantic"
+        computers = await tools.search_tenders(text="computer")
+        assert _numbers(computers["items"]) == {"700104-2026"}
+        cloud = await tools.search_tenders(text="cloud")
+        assert cloud["items"][0]["publication_number"] == "700101-2026"
+        assert cloud["items"][0]["match"] == "both"
+    assert all(r.url.params.get("mode") == "hybrid" for r in backend.requests)
+    offline = EvalBackend(semantic=False)
+    async with offline.client() as client:
+        result = await GareTools(client).search_tenders(text="cloud")
+    assert result["search_mode"] == "text"
+    assert result["user_notices"] == [tools_module.NOTE_TEXT_ONLY]
+    assert _numbers(result["items"]) == {"700101-2026"}
+    case = next(c for c in load_cases() if c.id == "ricerca-significato-non-disponibile")
+    assert case.semantic is False

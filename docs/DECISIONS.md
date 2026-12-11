@@ -74,7 +74,7 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 
 ## AG-010 – Prompt di sistema versionato
 - **Contesto:** il comportamento dell'agente dipende dal prompt quanto dal modello.
-- **Decisione:** il prompt è un file (`agent/prompts/system_v1.md`, `system_v2.md`, …); ogni modifica crea una nuova versione, registrata nei log, nelle tracce e nei risultati dei test di regressione. Il v2 aggiunge una procedura passo per passo, la differenza tra id e numero di pubblicazione e un calendario calcolato dal codice (oggi, domani, settimana, mese).
+- **Decisione:** il prompt è un file (`agent/prompts/system_v1.md`, `system_v2.md`, …); ogni modifica crea una nuova versione, registrata nei log, nelle tracce e nei risultati dei test di regressione. Il v2 aggiunge una procedura passo per passo, la differenza tra id e numero di pubblicazione e un calendario calcolato dal codice (oggi, domani, settimana, mese). Il v3, ora predefinito, nasce dalle tracce dei test di regressione: numero di pubblicazione anche nelle tabelle, "prossima scadenza" cercata nei 30 giorni, "(da verificare)" accanto ai dati estratti con IA, rifiuto esplicito delle richieste di modifica e strumento esatto per le gare scartate.
 - **Motivazione:** si può confrontare una versione con l'altra e tornare indietro.
 - **Conseguenze:** prima di adottare una nuova versione si rieseguono i test di regressione sui modelli in uso.
 
@@ -108,6 +108,12 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 - **Motivazione:** il controllo è deterministico e vale per ogni modello. Un database vettoriale (RAG) non risolve questo problema: i dati c'erano, il modello non li ha cercati. Il RAG resta utile per la ricerca per significato e per i documenti di gara (Fase 5).
 - **Conseguenze:** qualche passaggio in più del modello quando scatta un controllo. Importi e date non sono controllati, perché il modello fa somme e calcola periodi: da valutare con i dati delle tracce.
 
+## AG-016 – Ricerca per parole e per significato decisa dal codice
+- **Contesto:** il backend ha aggiunto la ricerca per significato (ADR-017 del backend): `GET /tenders` con `mode=semantic` o `mode=hybrid`. Se il servizio di embedding non risponde, restituisce `503 semantic_search_unavailable`.
+- **Decisione:** quando `search_tenders` riceve un testo, l'agente chiede sempre `mode=hybrid` (parole e significato insieme). Fanno eccezione i testi fatti solo di cifre e trattini, come un numero di pubblicazione, cercati solo per parole. Il modello non sceglie la modalità. Se la ricerca per significato non è disponibile, l'agente ripete la ricerca per parole e lo segnala nel risultato (`search_mode: "text"`). L'avviso all'utente lo aggiunge il codice in fondo alla risposta, perché nei test il modello lo ignorava; lo stesso vale per le gare non ancora indicizzate. Il codice accetta solo avvisi di un elenco fisso e solo dai risultati della domanda corrente. Al modello arrivano anche `similarity`, `match` e il numero di gare non ancora indicizzate. La soglia di somiglianza resta quella configurata nel backend.
+- **Motivazione:** la ricerca ibrida trova sia le parole esatte (numeri, nomi degli enti) sia i concetti ("sicurezza informatica" trova il SOC). Lasciare la scelta al modello aggiungerebbe un errore possibile, soprattutto con i modelli piccoli. Il ripiego evita che un guasto del servizio di embedding blocchi la ricerca.
+- **Conseguenze:** i test di regressione imitano la ricerca per significato con un elenco fisso di concetti per ogni gara. Misurano come l'agente usa la ricerca, non la qualità del modello di embedding, che il backend verifica a parte con gare reali.
+
 ## Punti aperti
 
 | # | Punto | Chi decide |
@@ -117,7 +123,7 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 | P3 | Piattaforme degli enti da cui raccogliere informazioni e permesso legale alla lettura automatica delle pagine pubbliche | Responsabili del progetto, ufficio legale |
 | P4 | ~~Ricerca per numero di pubblicazione TED~~: risolto nel backend (`q` cerca anche il numero, commit `581295d`) | – |
 | P5 | ~~Formato unico delle date~~: risolto dall'agente (AG-013) | – |
-| P6 | Installazione di Ollama e scelta del modello locale da provare | Utente |
+| P6 | ~~Modello locale~~: deciso Qwen3.5-9B (Q4, Apache 2.0) con `GARE_OLLAMA_THINK=false`. Nei test di regressione con prompt v3: 29/30, poi 31/33 con la ricerca per significato, 0 dati inventati; `qwen3:4b-instruct` abbandonato (25/30) | – |
 | P7 | Accesso all'API di Claude per i test di regressione | Responsabili del progetto |
 | P8 | ~~Conservazione delle tracce~~: deciso 30 giorni con domande e risposte complete, da rivedere con il login aziendale (AG-014) | – |
-| P9 | Ricerca per significato con un database vettoriale: deciso di farla, nel backend. Richiesta inviata al team | Team del backend |
+| P9 | ~~Ricerca per significato~~: fatta nel backend (ADR-017, commit `1be122b`) e usata dall'agente (AG-016). Resta la prova sull'italiano con gare reali prima del rilascio | Team del backend |

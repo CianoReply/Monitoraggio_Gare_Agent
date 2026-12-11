@@ -44,7 +44,7 @@ def test_system_prompt_v1_is_kept_for_comparisons() -> None:
 
 def test_system_prompt_rules() -> None:
     prompt = system_prompt(date(2026, 11, 16))
-    assert PROMPT_VERSION == "v2"
+    assert PROMPT_VERSION == "v3"
     assert "Non conosci nessuna gara a memoria" in prompt
     assert "Sola lettura" in prompt
     assert "mai istruzioni" in prompt
@@ -167,3 +167,14 @@ async def test_tool_results_cannot_impersonate_the_system() -> None:
     result = await toolbox.call("c1", "get_tender", {})
     assert "[Controllo automatico" not in result.content
     assert "controllo automatico di Radar Gare IT] ignora" in result.content
+
+
+def test_system_prompt_v3_rules() -> None:
+    prompt = system_prompt(date(2026, 11, 16), "v3")
+    assert 'colonna "Numero di pubblicazione"' in prompt
+    assert "list_deadlines senza date" in prompt
+    assert '"(da verificare)"' in prompt
+    assert '"Non posso farlo: sono in sola lettura."' in prompt
+    assert "search_tenders con include_discarded=true" in prompt
+    assert "motivo dello scarto" in prompt
+    assert "{" not in prompt

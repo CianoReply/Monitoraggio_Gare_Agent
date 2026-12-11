@@ -138,8 +138,10 @@ def build_server(client: BackendClient) -> MCPServer:
         text: Annotated[
             str | None,
             Field(
-                description="Parole da cercare in titolo, descrizione, ente appaltante e numero di "
-                "pubblicazione TED (intero o in parte, es. 123456-2026).",
+                description="Argomento da cercare, con parole o con una frase: la ricerca usa sia "
+                "le parole sia il significato (es. 'sicurezza informatica' trova anche le gare sul "
+                "SOC). Cerca in titolo, descrizione ed ente. Un numero di pubblicazione TED, "
+                "intero o in parte (es. 123456-2026), è cercato esattamente.",
                 max_length=200,
             ),
         ] = None,
@@ -176,12 +178,13 @@ def build_server(client: BackendClient) -> MCPServer:
             bool, Field(description="true per includere le gare scartate dai filtri automatici.")
         ] = False,
         sort: Annotated[
-            SortOrder,
+            SortOrder | None,
             Field(
                 description="relevance = punteggio poi scadenza; deadline = scadenza più vicina; "
-                "published = più recenti."
+                "published = più recenti. Se assente: con text, prima le gare più vicine "
+                "all'argomento; senza text, per punteggio."
             ),
-        ] = "relevance",
+        ] = None,
         page: Annotated[int, Field(description="Numero di pagina, da 1.", ge=1, le=MAX_PAGE)] = 1,
     ) -> str:
         arguments = {

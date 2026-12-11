@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import logging
 import math
+import re
 from datetime import date
 from typing import Any, Literal
 
-from gare_agent.backend_client import BackendClient, InvalidRequestError, NotFoundError
+from gare_agent.backend_client import (
+    BackendClient,
+    InvalidRequestError,
+    NotFoundError,
+    SemanticSearchUnavailableError,
+)
 from gare_agent.text import clean_list, clean_text, rome_time
+
+logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 20
 MAX_PAGE = 1000
@@ -28,6 +37,18 @@ REASON_LEN = 500
 Section = Literal["today", "watchlist", "decisions"]
 ReportStatus = Literal["none", "to_review", "verified"]
 SortOrder = Literal["relevance", "deadline", "published"]
+
+IDENTIFIER_QUERY = re.compile(r"^[\d\s-]+$")
+NOTE_TEXT_ONLY = (
+    "Nota: la ricerca per significato non era disponibile, quindi ho cercato solo per parole. "
+    "Alcune gare pertinenti potrebbero mancare."
+)
+NOTE_NOT_EMBEDDED = (
+    "Nota: alcune gare non sono ancora indicizzate per significato e potrebbero mancare dai "
+    "risultati."
+)
+USER_NOTICES = frozenset({NOTE_TEXT_ONLY, NOTE_NOT_EMBEDDED})
+USER_NOTICES_KEY = "user_notices"
 
 SECTION_QUERY: dict[str, dict[str, str]] = {
     "today": {"published": "today"},
@@ -71,6 +92,11 @@ def tender_summary(raw: dict[str, Any]) -> dict[str, Any]:
     }
     if raw.get("discard_reason"):
         summary["discard_reason"] = clean_text(raw.get("discard_reason"), REASON_LEN)
+    similarity = _number(raw.get("similarity"))
+    if similarity is not None:
+        summary["similarity"] = round(similarity, 3)
+    if raw.get("match") in ("semantic", "text", "both"):
+        summary["match"] = raw["match"]
     return summary
 
 
@@ -156,7 +182,7 @@ class GareTools:
         max_value: float | None = None,
         report_status: ReportStatus | None = None,
         include_discarded: bool = False,
-        sort: SortOrder = "relevance",
+        sort: SortOrder | None = None,
         page: int = 1,
     ) -> dict[str, Any]:
         if deadline_from and deadline_to and deadline_from > deadline_to:
@@ -167,8 +193,11 @@ class GareTools:
             raise InvalidRequestError("min_value deve essere minore o uguale a max_value.")
         if not 1 <= page <= MAX_PAGE:
             raise InvalidRequestError(f"page: deve essere tra 1 e {MAX_PAGE}.")
+        query = (text or "").strip() or None
+        mode = "hybrid" if query and not IDENTIFIER_QUERY.match(query) else None
         params = {
-            "q": (text or "").strip() or None,
+            "q": query,
+            "mode": mode,
             "min_score": min_score,
             "cpv": cpv_prefix,
             "deadline_from": deadline_from,
@@ -181,15 +210,31 @@ class GareTools:
             "page": page,
             "page_size": PAGE_SIZE,
         }
-        body = await self._client.list_tenders(params)
+        notes = []
+        try:
+            body = await self._client.list_tenders(params)
+        except SemanticSearchUnavailableError:
+            logger.warning("semantic_search_fallback", extra={"fallback": "text"})
+            mode = None
+            body = await self._client.list_tenders(params | {"mode": None})
+            notes.append(NOTE_TEXT_ONLY)
         items = body.get("items") if isinstance(body.get("items"), list) else []
         total = _integer(body.get("total")) or 0
-        return {
+        result: dict[str, Any] = {
             "total": total,
             "page": page,
             "pages": max(1, math.ceil(total / PAGE_SIZE)),
             "items": [tender_summary(t) for t in items if isinstance(t, dict)],
         }
+        if query:
+            result["search_mode"] = mode or "text"
+        not_embedded = _integer(body.get("not_embedded"))
+        if mode and not_embedded:
+            result["not_embedded"] = not_embedded
+            notes.append(NOTE_NOT_EMBEDDED)
+        if notes:
+            result = {USER_NOTICES_KEY: notes} | result
+        return result
 
     async def get_tender(self, tender_id: int) -> dict[str, Any]:
         _check_tender_id(tender_id)

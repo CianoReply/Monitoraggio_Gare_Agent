@@ -92,6 +92,8 @@ def test_search_filters_cover_the_contract_parameters() -> None:
         "max_value",
         "report_status",
         "q",
+        "mode",
+        "min_similarity",
         "include_discarded",
         "sort",
         "page",

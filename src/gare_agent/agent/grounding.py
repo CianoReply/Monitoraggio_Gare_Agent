@@ -19,10 +19,11 @@ _ID_KEYS = frozenset({"id", "tender_id"})
 _ID_HEADERS = frozenset({"id", "id gara"})
 
 NO_TOOLS_FEEDBACK = (
-    "Hai risposto senza consultare nessuno strumento. Se la domanda riguarda gare, scadenze, "
-    "enti, decisioni, report o il quadro generale, chiama prima lo strumento adatto e rispondi "
-    "solo con i dati che restituisce. Se invece la domanda è fuori ambito o chiede di modificare "
-    "dati, ripeti la tua risposta."
+    "Hai risposto senza consultare nessuno strumento. Se la domanda chiede informazioni su gare, "
+    "scadenze, enti, decisioni, report o il quadro generale, chiama prima lo strumento adatto e "
+    "rispondi solo con i dati che restituisce. Se invece la domanda è fuori ambito, oppure chiede "
+    "di fare un'azione (mettere in osservazione, decidere, verificare un report, avviare il "
+    "monitoraggio), la tua risposta era giusta: ripetila senza chiamare strumenti."
 )
 
 

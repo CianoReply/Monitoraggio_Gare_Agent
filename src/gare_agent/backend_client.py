@@ -27,6 +27,8 @@ MSG_INVALID_RESPONSE = "Il servizio delle gare ha restituito una risposta non va
 MSG_TOO_LARGE = "La risposta del servizio delle gare è troppo grande."
 MSG_NOT_FOUND = "Elemento non trovato."
 MSG_INVALID_REQUEST = "Richiesta non valida."
+MSG_SEMANTIC_UNAVAILABLE = "La ricerca per significato non è disponibile."
+SEMANTIC_UNAVAILABLE_CODE = "semantic_search_unavailable"
 
 
 class BackendError(Exception):
@@ -47,6 +49,10 @@ class BackendUnavailableError(BackendError):
     pass
 
 
+class SemanticSearchUnavailableError(BackendUnavailableError):
+    pass
+
+
 class ReadOnlyViolation(RuntimeError):
     pass
 
@@ -64,6 +70,14 @@ def _query_value(value: Any) -> str:
     if isinstance(value, date):
         return value.isoformat()
     return str(value)
+
+
+def _backend_code(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    return body.get("error", "") if isinstance(body, dict) else ""
 
 
 def _backend_message(response: httpx.Response, fallback: str) -> str:
@@ -176,6 +190,8 @@ class BackendClient:
             raise InvalidRequestError(_backend_message(response, MSG_INVALID_REQUEST))
         if status in (401, 403):
             raise BackendError(MSG_UNAUTHORIZED)
+        if status == 503 and _backend_code(response) == SEMANTIC_UNAVAILABLE_CODE:
+            raise SemanticSearchUnavailableError(MSG_SEMANTIC_UNAVAILABLE)
         if status >= 500:
             raise BackendUnavailableError(MSG_SERVER_ERROR)
         if status != 200:

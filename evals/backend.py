@@ -15,6 +15,8 @@ from gare_agent.text import ROME
 DATA_PATH = Path(__file__).parent / "data" / "tenders.json"
 BASE_URL = "http://eval-backend.test"
 ACTIVE_WATCH = {"watching", "to_deepen", "candidate"}
+SIMILARITY_CONCEPT = 0.72
+SIMILARITY_BOTH = 0.85
 PUBLIC_FIELDS = (
     "id",
     "publication_number",
@@ -35,6 +37,16 @@ PUBLIC_FIELDS = (
 
 def _error(status: int, code: str, message: str) -> httpx.Response:
     return httpx.Response(status, json={"error": code, "message": message})
+
+
+def _close_in_meaning(query: str, tender: dict[str, Any]) -> bool:
+    return bool(query) and any(
+        concept in query or query in concept for concept in tender.get("concepts", ())
+    )
+
+
+def _search_fields(tender: dict[str, Any]) -> dict[str, Any]:
+    return {key: tender[key] for key in ("similarity", "match") if key in tender}
 
 
 def _deadline(tender: dict[str, Any]) -> datetime | None:
@@ -59,8 +71,9 @@ def _local_minutes(value: str | None) -> str | None:
 
 
 class EvalBackend:
-    def __init__(self, path: Path = DATA_PATH) -> None:
+    def __init__(self, path: Path = DATA_PATH, *, semantic: bool = True) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
+        self.semantic = semantic
         self.today = date.fromisoformat(data["today"])
         self.monitoring = data["monitoring"]
         self.tenders: list[dict[str, Any]] = data["tenders"]
@@ -142,6 +155,7 @@ class EvalBackend:
     def _filter(self, params: httpx.QueryParams) -> list[dict[str, Any]]:
         result = []
         q = (params.get("q") or "").strip().lower()
+        hybrid = params.get("mode") == "hybrid"
         for t in self.tenders:
             if params.get("include_discarded") != "true" and t.get("discard_reason"):
                 continue
@@ -168,16 +182,36 @@ class EvalBackend:
             haystack = " ".join(
                 [t["title"], t.get("description") or "", t["buyer_name"], t["publication_number"]]
             ).lower()
-            if q and q not in haystack:
+            by_text = not q or q in haystack
+            by_meaning = hybrid and _close_in_meaning(q, t)
+            if not (by_text or by_meaning):
                 continue
+            if hybrid:
+                match = "both" if by_text and by_meaning else "semantic" if by_meaning else "text"
+                similarity = {"both": SIMILARITY_BOTH, "semantic": SIMILARITY_CONCEPT}.get(match)
+                t = t | {"match": match, "similarity": similarity}
             result.append(t)
         return result
 
     def _list(self, params: httpx.QueryParams) -> httpx.Response:
+        hybrid = params.get("mode") == "hybrid"
+        if hybrid and not self.semantic:
+            return _error(
+                503, "semantic_search_unavailable", "La ricerca per significato non è disponibile."
+            )
         items = self._filter(params)
         far = datetime.max.replace(tzinfo=ROME)
-        sort = params.get("sort", "relevance")
-        if sort == "deadline":
+        sort = params.get("sort", "similarity" if hybrid else "relevance")
+        if sort == "similarity":
+            items.sort(
+                key=lambda t: (
+                    -(t["similarity"] or 0),
+                    -t["relevance_score"],
+                    _deadline(t) or far,
+                    t["id"],
+                )
+            )
+        elif sort == "deadline":
             items.sort(key=lambda t: (_deadline(t) or far, t["id"]))
         elif sort == "published":
             items.sort(key=lambda t: (t["publication_date"], t["id"]), reverse=True)
@@ -186,15 +220,15 @@ class EvalBackend:
         page = int(params.get("page", 1))
         size = int(params.get("page_size", 20))
         chunk = items[(page - 1) * size : page * size]
-        return httpx.Response(
-            200,
-            json={
-                "items": [self.public(t) for t in chunk],
-                "total": len(items),
-                "page": page,
-                "page_size": size,
-            },
-        )
+        body: dict[str, Any] = {
+            "items": [self.public(t) | _search_fields(t) for t in chunk],
+            "total": len(items),
+            "page": page,
+            "page_size": size,
+        }
+        if hybrid:
+            body["not_embedded"] = 0
+        return httpx.Response(200, json=body)
 
     def _deadlines(self, params: httpx.QueryParams) -> httpx.Response:
         start = date.fromisoformat(params["from"]) if "from" in params else self.today

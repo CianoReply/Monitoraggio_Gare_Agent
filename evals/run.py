@@ -52,12 +52,17 @@ class Report:
     prompt_version: str
     started_at: str
     grounding: bool = True
+    options: str = ""
     runs: list[CaseRun] = field(default_factory=list)
 
     @property
     def label(self) -> str:
-        suffix = "" if self.grounding else " · senza controllo fonti"
-        return f"{self.model} · prompt {self.prompt_version}{suffix}"
+        parts = [self.model, f"prompt {self.prompt_version}"]
+        if self.options:
+            parts.append(self.options)
+        if not self.grounding:
+            parts.append("senza controllo fonti")
+        return " · ".join(parts)
 
     @property
     def invented_runs(self) -> int:
@@ -92,7 +97,7 @@ async def run_case(
     grounding: bool = True,
     tracer: Tracer | None = None,
 ) -> CaseRun:
-    backend = EvalBackend()
+    backend = EvalBackend(semantic=case.semantic)
     settings = Settings(backend_url="http://eval-backend.test")
     async with open_agent(
         settings,
@@ -133,8 +138,11 @@ async def run_suite(
     prompt_version: str = PROMPT_VERSION,
     grounding: bool = True,
     tracer: Tracer | None = None,
+    options: str = "",
 ) -> Report:
-    report = Report(label, prompt_version, datetime.now().isoformat(timespec="seconds"), grounding)
+    report = Report(
+        label, prompt_version, datetime.now().isoformat(timespec="seconds"), grounding, options
+    )
     for case in cases:
         for _ in range(repeat):
             report.runs.append(
@@ -199,11 +207,24 @@ def markdown(reports: Sequence[Report]) -> str:
     return "\n".join(lines)
 
 
+def model_options(spec: str, settings: Settings, effort: Effort | None = None) -> str:
+    provider = spec.partition(":")[0]
+    if provider == "anthropic":
+        return f"effort {effort or settings.agent_effort}"
+    if provider == "ollama" and settings.ollama_think is not None:
+        return "ragionamento acceso" if settings.ollama_think else "ragionamento spento"
+    return ""
+
+
 def save(report: Report, directory: Path = RESULTS_DIR) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     stamp = report.started_at.replace(":", "").replace("-", "")
     name = report.model.replace(":", "_").replace("/", "_")
-    variant = f"{report.prompt_version}{'' if report.grounding else '_nogrounding'}"
+    variant = report.prompt_version
+    if report.options:
+        variant += "_" + report.options.replace(" ", "-")
+    if not report.grounding:
+        variant += "_nogrounding"
     path = directory / f"{stamp}_{name}_{variant}.json"
     payload: dict[str, Any] = asdict(report) | {
         "passed": report.passed,
@@ -258,6 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 prompt_version=args.prompt,
                 grounding=not args.no_grounding,
                 tracer=tracer,
+                options=model_options(spec, candidate, args.effort),
             )
         )
         print(f"Risultati salvati in {save(report)}", file=sys.stderr)

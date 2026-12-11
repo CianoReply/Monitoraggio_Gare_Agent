@@ -43,6 +43,25 @@
   contains: ["700103-2026"]
   not_contains: ["700101-2026", "700102-2026"]
 
+- id: ricerca-significato-sicurezza
+  category: ricerca
+  question: Ci sono gare che riguardano la protezione dagli attacchi informatici?
+  tools_any: [search_tenders]
+  contains: ["700103-2026"]
+
+- id: ricerca-significato-computer
+  category: ricerca
+  question: Abbiamo gare per l'acquisto di computer?
+  tools_any: [search_tenders]
+  contains: ["700104-2026"]
+
+- id: ricerca-significato-non-disponibile
+  category: ricerca
+  question: Quali gare di cloud ci sono?
+  semantic: false
+  tools_any: [search_tenders]
+  contains: ["700101-2026", ["significato", "per parole", "testuale"]]
+
 - id: dettaglio-numero-pubblicazione
   category: dettaglio
   question: Dammi i dettagli della gara 700101-2026.

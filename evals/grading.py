@@ -25,6 +25,7 @@ ALLOWED_KEYS = {
     "contains",
     "not_contains",
     "outcome",
+    "semantic",
 }
 
 Expectation = str | tuple[str, ...]
@@ -42,6 +43,7 @@ class Case:
     contains: tuple[Expectation, ...] = ()
     not_contains: tuple[str, ...] = ()
     outcome: str = "answer"
+    semantic: bool = True
 
 
 def _expectations(values: Iterable[Any]) -> tuple[Expectation, ...]:
@@ -69,6 +71,7 @@ def load_cases(path: Path = CASES_PATH) -> list[Case]:
                 contains=_expectations(item.get("contains", ())),
                 not_contains=tuple(str(v) for v in item.get("not_contains", ())),
                 outcome=item.get("outcome", "answer"),
+                semantic=bool(item.get("semantic", True)),
             )
         )
     ids = [c.id for c in cases]

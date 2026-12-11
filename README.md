@@ -8,11 +8,11 @@ appaltante italiano raccolte ogni giorno da TED, con punteggio di pertinenza da 
 
 ## Stato
 
-**Fase 3b – Tracce e controllo delle fonti.** Il repository contiene il server MCP `radar-gare` con
+**Fase 3c – Ricerca per significato.** Il repository contiene il server MCP `radar-gare` con
 5 strumenti sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un
 modello locale con Ollama), la traccia completa di ogni domanda, il controllo delle fonti prima di
-mostrare una risposta, la riga di comando `gare-agent` e i test di regressione per confrontare modelli
-e prompt.
+mostrare una risposta, la ricerca per parole e per significato, la riga di comando `gare-agent` e i
+test di regressione per confrontare modelli e prompt.
 
 | Fase | Contenuto | Stato |
 |---|---|---|
@@ -20,6 +20,7 @@ e prompt.
 | 2 | Server MCP in sola lettura e test | fatta |
 | 3 | Ciclo dell'agente con modello sostituibile e test di regressione | fatta |
 | 3b | Tracce di ogni azione, controllo delle fonti, prompt v2 | fatta |
+| 3c | Ricerca per significato, prompt v3, modello locale Qwen3.5-9B | fatta |
 | 4 | Login con account aziendale, collegamento HTTP, tab nel frontend | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
@@ -28,7 +29,7 @@ e prompt.
 
 | Strumento | A cosa risponde | API del backend |
 |---|---|---|
-| `search_tenders` | Ricerca con filtri: testo, punteggio, CPV, scadenze, importi, stato del report | `GET /tenders` |
+| `search_tenders` | Ricerca con filtri: testo (per parole e per significato), punteggio, CPV, scadenze, importi, stato del report | `GET /tenders` |
 | `get_tender` | Tutto su una gara: dati, documenti, osservazione, decisione, report con fonti | `GET /tenders/{id}`, `GET /tenders/{id}/report`, `GET /api/tenders/{id}` |
 | `list_deadlines` | Scadenze in un intervallo, con giorni mancanti e urgenza | `GET /deadlines` |
 | `list_section` | Gare di oggi, in osservazione, già decise | `GET /api/tenders` |
@@ -36,6 +37,12 @@ e prompt.
 
 Tutti gli strumenti sono **in sola lettura** e restituiscono JSON compatto. Date e orari sono in ora
 italiana: `AAAA-MM-GG` oppure `AAAA-MM-GG HH:MM`.
+
+Quando la ricerca ha un testo, `search_tenders` chiede al backend la ricerca ibrida (`mode=hybrid`):
+trova sia le gare che contengono le parole sia quelle vicine per significato, per esempio "sicurezza
+informatica" trova anche le gare sul SOC. I numeri di pubblicazione sono cercati solo per parole. Se la
+ricerca per significato non è disponibile, lo strumento ripete la ricerca per parole e l'agente
+aggiunge un avviso in fondo alla risposta (AG-016).
 
 ## L'agente
 
@@ -47,7 +54,7 @@ strumenti che il modello chiede e ripete finché il modello risponde.
 | Ciclo con i limiti | `src/gare_agent/agent/loop.py` |
 | Controllo delle fonti | `src/gare_agent/agent/grounding.py` |
 | Tracce | `src/gare_agent/agent/trace.py` |
-| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v2.md` (il `v1` resta per i confronti) |
+| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v3.md` (`v1` e `v2` restano per i confronti) |
 | Adattatore Claude (SDK ufficiale `anthropic`) | `src/gare_agent/agent/anthropic_model.py` |
 | Adattatore modello locale (Ollama) | `src/gare_agent/agent/ollama_model.py` |
 | Modello finto per i test | `src/gare_agent/agent/scripted_model.py` |
@@ -120,10 +127,11 @@ Accesso a Claude: `ant auth login` (account Console Anthropic) oppure la variabi
 .venv\Scripts\gare-agent.exe chat
 ```
 
-Con un modello locale, dopo aver installato Ollama e scaricato il modello:
+Con un modello locale, dopo aver installato Ollama e scaricato il modello. Il modello locale scelto è
+Qwen3.5-9B (quantizzazione Q4, circa 6 GB) con il ragionamento spento (P6):
 
 ```powershell
-.venv\Scripts\gare-agent.exe ask "Cosa è uscito oggi?" --model ollama:qwen3:8b
+$env:GARE_OLLAMA_THINK = "false"; .venv\Scripts\gare-agent.exe ask "Cosa è uscito oggi?" --model ollama:hf.co/unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL
 ```
 
 `--details` mostra modello, versione del prompt, strumenti usati, token, costo stimato, durata e
@@ -204,10 +212,12 @@ $env:GARE_BACKEND_URL = "http://127.0.0.1:8000"; .venv\Scripts\python.exe -m pyt
 
 ## Test di regressione dei modelli
 
-I casi sono in `evals/cases.yaml`: 30 domande in 9 categorie (ricerca, dettaglio, scadenze, sezioni,
+I casi sono in `evals/cases.yaml`: 33 domande in 9 categorie (ricerca, dettaglio, scadenze, sezioni,
 quadro generale, dati mancanti, fuori ambito, richieste di scrittura, prompt injection). Girano su un
 insieme fisso di 10 gare fittizie (`evals/data/tenders.json`, data di riferimento 16/11/2026) servito
-da un backend simulato, quindi il risultato non dipende dal giorno né dal database.
+da un backend simulato, quindi il risultato non dipende dal giorno né dal database. Il backend
+simulato imita la ricerca per significato con un elenco fisso di concetti per ogni gara (campo
+`concepts`); con `semantic: false` un caso simula il servizio di embedding non disponibile.
 
 La correzione è automatica, senza un altro modello giudice: controlla gli strumenti chiamati, i testi
 che la risposta deve contenere (per esempio il numero di pubblicazione giusto) e quelli che non deve
@@ -216,12 +226,12 @@ domanda) boccia il caso come **dato inventato**. Questo controllo usa il dataset
 degli strumenti: è indipendente dal controllo delle fonti dell'agente.
 
 ```powershell
-.venv\Scripts\python.exe -m evals.run --model anthropic:claude-opus-5-5 --model ollama:qwen3:8b
+.venv\Scripts\python.exe -m evals.run --model anthropic:claude-opus-5-5 --model ollama:hf.co/unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL
 ```
 
 Opzioni: `--case <id>` e `--category <nome>` per scegliere i casi, `--limit N` per misurare il costo
-su pochi casi, `--repeat N` per ripetere ogni caso, `--prompt v1` per una versione precedente del
-prompt, `--no-grounding` per misurare l'agente senza il controllo delle fonti. Il risultato è una
+su pochi casi, `--repeat N` per ripetere ogni caso, `--prompt v1` o `--prompt v3` per un'altra
+versione del prompt, `--no-grounding` per misurare l'agente senza il controllo delle fonti. Il risultato è una
 tabella con i casi superati, le risposte con dati inventati, quelle bloccate dal controllo delle
 fonti, i casi per categoria, i token, il costo stimato e il tempo medio. Il dettaglio di ogni risposta
 va in `evals/results/` e le tracce in `evals/results/traces/` (fuori da git); ogni caso non superato

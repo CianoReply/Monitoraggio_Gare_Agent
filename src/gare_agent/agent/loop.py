@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -27,6 +28,7 @@ from gare_agent.agent.types import (
 )
 from gare_agent.logging_setup import current_trace
 from gare_agent.text import ROME
+from gare_agent.tools import USER_NOTICES, USER_NOTICES_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +204,7 @@ class Agent:
         system = system_prompt(self._today(), self._prompt_version)
         specs = self._toolbox.specs
         nudged_text: str | None = None
+        start = len(entries)
         for round_index in range(1, self._limits.max_rounds + 1):
             turn = await self._complete(system, entries, specs, result, trace, round_index)
             if turn.stop == "refusal":
@@ -226,7 +229,7 @@ class Agent:
                 if nudged_text is not None and not result.tool_calls:
                     text = nudged_text
                     trace.emit("nudge_confirmed", round=round_index, answer=text)
-                result.answer = text or MSG_EMPTY_ANSWER
+                result.answer = _with_notices(text or MSG_EMPTY_ANSWER, entries[start:], trace)
                 result.history = entries
                 return
             if result.outcome == "ungrounded" or self._over_budget(result, trace, round_index):
@@ -418,3 +421,30 @@ class Agent:
         trace.emit("run_finished", answer=result.answer, **summary)
         logger.info("agent_run", extra=summary | {"trace_ok": not trace.write_failed})
         return result
+
+
+def _user_notices(entries: Sequence[Entry]) -> list[str]:
+    notices: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, ToolResults):
+            continue
+        for tool_result in entry.results:
+            if tool_result.is_error:
+                continue
+            try:
+                body = json.loads(tool_result.content)
+            except ValueError:
+                continue
+            values = body.get(USER_NOTICES_KEY) if isinstance(body, dict) else None
+            for value in values if isinstance(values, list) else ():
+                if value in USER_NOTICES and value not in notices:
+                    notices.append(value)
+    return notices
+
+
+def _with_notices(text: str, entries: Sequence[Entry], trace: Trace) -> str:
+    missing = [n for n in _user_notices(entries) if n not in text]
+    if not missing:
+        return text
+    trace.emit("user_notice", notices=missing)
+    return "\n\n".join([text, *missing])
