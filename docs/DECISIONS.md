@@ -11,6 +11,12 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 | AG-005 | Contratto pubblico prima, API `/api` solo dove servono | Accettata |
 | AG-006 | Risposte compatte in testo JSON | Accettata |
 | AG-007 | Versioni delle dipendenze fissate | Accettata |
+| AG-008 | Ciclo dell'agente scritto da noi | Accettata |
+| AG-009 | Impostazioni dei modelli Claude | Accettata |
+| AG-010 | Prompt di sistema versionato | Accettata |
+| AG-011 | Limiti per ogni domanda | Accettata |
+| AG-012 | Test di regressione su dati fissi con correzione automatica | Accettata |
+| AG-013 | Date e orari in ora italiana | Accettata |
 
 ## AG-001 – L'agente vive fuori dal backend
 - **Contesto:** il backend ha deciso di non contenere agenti LLM (ADR-002 del backend) per restare deterministico e testabile. Ora serve un agente da portare in produzione.
@@ -54,6 +60,42 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 - **Motivazione:** installazioni ripetibili; un aggiornamento è una modifica esplicita, verificata dai test.
 - **Conseguenze:** aggiornare una dipendenza significa cambiare i due file e rieseguire i test.
 
+## AG-008 – Ciclo dell'agente scritto da noi
+- **Contesto:** servono un modello locale come alternativa e la possibilità di cambiare fornitore. Le soluzioni pronte di Anthropic (Managed Agents, che ospita ciclo e ambiente sui server di Anthropic, e il Tool Runner dell'SDK) funzionano solo con i modelli Claude.
+- **Decisione:** un ciclo piccolo nostro (`agent/loop.py`) che parla con il modello tramite un adattatore per fornitore (`ModelAdapter`) e con gli strumenti tramite il server MCP `radar-gare`, collegato nello stesso processo.
+- **Motivazione:** lo stesso ciclo, gli stessi strumenti e gli stessi test valgono per ogni modello; il ciclo controlla quali strumenti si eseguono e con quali limiti.
+- **Conseguenze:** aggiungere un fornitore significa scrivere un adattatore e i suoi test. Se in futuro si sceglie solo Claude, Managed Agents resta un'alternativa da valutare.
+
+## AG-009 – Impostazioni dei modelli Claude
+- **Contesto:** i modelli Claude attuali hanno parametri diversi dai precedenti (ragionamento adattivo, `effort`, rifiuti per sicurezza con passaggio a un altro modello).
+- **Decisione:** modello predefinito `claude-opus-5-5`; `thinking` adattivo; `effort` sempre esplicito (predefinito `medium`); `tool_choice` automatico; cache del prompt attiva; `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`); `stop_reason: "refusal"` gestito come esito a sé.
+- **Motivazione:** sono le impostazioni consigliate da Anthropic per questi modelli; il passaggio automatico evita risposte vuote quando una richiesta legittima viene rifiutata.
+- **Conseguenze:** la scelta finale tra Opus, Sonnet e Haiku dipende dal budget (P2) e dalla tabella dei test di regressione.
+
+## AG-010 – Prompt di sistema versionato
+- **Contesto:** il comportamento dell'agente dipende dal prompt quanto dal modello.
+- **Decisione:** il prompt è un file (`agent/prompts/system_v1.md`); ogni modifica crea una nuova versione, registrata nei log e nei risultati dei test di regressione.
+- **Motivazione:** si può confrontare una versione con l'altra e tornare indietro.
+- **Conseguenze:** prima di adottare una nuova versione si rieseguono i test di regressione sui modelli in uso.
+
+## AG-011 – Limiti per ogni domanda
+- **Contesto:** un modello può entrare in un giro di chiamate senza fine o leggere troppi dati, con costi e tempi imprevisti.
+- **Decisione:** per ogni domanda al massimo 8 passaggi del modello, 6 strumenti per passaggio, 400.000 token e 180 secondi; superato un limite l'agente si ferma e lo dice.
+- **Motivazione:** costi e tempi prevedibili anche con modelli diversi.
+- **Conseguenze:** i valori sono da rivedere con i dati reali di utilizzo.
+
+## AG-012 – Test di regressione su dati fissi con correzione automatica
+- **Contesto:** per cambiare modello o prompt in sicurezza serve una misura ripetibile della qualità.
+- **Decisione:** casi in `evals/cases.yaml` su 10 gare fittizie fisse, con correzione automatica: strumenti chiamati, testi obbligatori e testi vietati nella risposta. Nessun modello usato come giudice.
+- **Motivazione:** stesso risultato a ogni giro, correzione gratuita e trasparente.
+- **Conseguenze:** i controlli sui testi possono bocciare una risposta corretta scritta in altro modo: i casi non superati vanno letti, non solo contati. I casi crescono con le domande reali degli utenti.
+
+## AG-013 – Date e orari in ora italiana
+- **Contesto:** il contratto pubblico restituisce le scadenze con il fuso (`2026-12-31T13:00:00+01:00`), le API `/api` in ora di Roma senza fuso (`2026-12-31T13:00`). Entrambe sono ora italiana.
+- **Decisione:** gli strumenti convertono ogni data e ora in ora italiana, nel formato `AAAA-MM-GG` oppure `AAAA-MM-GG HH:MM`.
+- **Motivazione:** il modello riceve un formato unico e non deve fare conti con i fusi.
+- **Conseguenze:** nuova dipendenza `tzdata`, che su Windows e in alcune immagini Docker serve per conoscere il fuso Europe/Rome. Nessuna modifica al backend.
+
 ## Punti aperti
 
 | # | Punto | Chi decide |
@@ -61,5 +103,7 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 | P1 | Provider di identità aziendale (login Reply), registrazione dell'applicazione, gruppi per i ruoli | IT aziendale |
 | P2 | Budget per i modelli e scelta del modello di produzione | Responsabili del progetto |
 | P3 | Piattaforme degli enti da cui raccogliere informazioni e permesso legale alla lettura automatica delle pagine pubbliche | Responsabili del progetto, ufficio legale |
-| P4 | Ricerca per numero di pubblicazione TED: oggi `q` del backend cerca solo in titolo, descrizione ed ente | Team del backend |
-| P5 | Le scadenze arrivano con il fuso (`2026-12-31T13:00:00+01:00`) dal contratto pubblico e in ora locale di Roma (`2026-12-31T13:00`) da `/api`: valutare un formato unico | Da decidere insieme |
+| P4 | Ricerca per numero di pubblicazione TED: oggi `q` del backend cerca solo in titolo, descrizione ed ente. Richiesta inviata al team | Team del backend |
+| P5 | ~~Formato unico delle date~~: risolto dall'agente (AG-013) | – |
+| P6 | Installazione di Ollama e scelta del modello locale da provare | Utente |
+| P7 | Accesso all'API di Claude per i test di regressione | Responsabili del progetto |

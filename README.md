@@ -8,15 +8,15 @@ appaltante italiano raccolte ogni giorno da TED, con punteggio di pertinenza da 
 
 ## Stato
 
-**Fase 2 – Strumenti in sola lettura.** Il repository contiene il server MCP `radar-gare` con 5
-strumenti sopra le API del backend, e i loro test. Il ciclo dell'agente (scelta del modello, prompt
-di sistema) arriva nella Fase 3.
+**Fase 3 – Ciclo dell'agente.** Il repository contiene il server MCP `radar-gare` con 5 strumenti
+sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un modello
+locale con Ollama), la riga di comando `gare-agent` e i test di regressione per confrontare i modelli.
 
 | Fase | Contenuto | Stato |
 |---|---|---|
 | 1 | Decisioni di progetto | fatta |
 | 2 | Server MCP in sola lettura e test | fatta |
-| 3 | Ciclo dell'agente con modello sostituibile e test di regressione | da fare |
+| 3 | Ciclo dell'agente con modello sostituibile e test di regressione | fatta |
 | 4 | Login con account aziendale, collegamento HTTP, tab nel frontend | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
@@ -31,7 +31,49 @@ di sistema) arriva nella Fase 3.
 | `list_section` | Gare di oggi, in osservazione, già decise | `GET /api/tenders` |
 | `get_overview` | Quadro generale e stato dell'aggiornamento automatico | `GET /stats`, `GET /api/monitoring/status` |
 
-Tutti gli strumenti sono **in sola lettura** e restituiscono JSON compatto.
+Tutti gli strumenti sono **in sola lettura** e restituiscono JSON compatto. Date e orari sono in ora
+italiana: `AAAA-MM-GG` oppure `AAAA-MM-GG HH:MM`.
+
+## L'agente
+
+Il ciclo riceve una domanda, la passa al modello con l'elenco degli strumenti MCP, esegue gli
+strumenti che il modello chiede e ripete finché il modello risponde.
+
+| Parte | File |
+|---|---|
+| Ciclo con i limiti | `src/gare_agent/agent/loop.py` |
+| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v1.md` |
+| Adattatore Claude (SDK ufficiale `anthropic`) | `src/gare_agent/agent/anthropic_model.py` |
+| Adattatore modello locale (Ollama) | `src/gare_agent/agent/ollama_model.py` |
+| Modello finto per i test | `src/gare_agent/agent/scripted_model.py` |
+| Riga di comando | `src/gare_agent/agent/cli.py` |
+
+Limiti per ogni domanda (`Limits` in `loop.py`): 8 passaggi del modello, 6 strumenti per passaggio,
+400.000 token, 180 secondi. Se un limite scatta l'agente lo dice con un messaggio in italiano.
+
+Con Claude il modello predefinito è `claude-opus-5-5` con ragionamento adattivo, `effort` esplicito
+(predefinito `medium`) e il passaggio automatico a un altro modello lato server se la richiesta viene
+rifiutata per sicurezza (`fallbacks: "default"`).
+
+### Usare l'agente
+
+Accesso a Claude: `ant auth login` (account Console Anthropic) oppure la variabile `ANTHROPIC_API_KEY`.
+
+```powershell
+.venv\Scripts\gare-agent.exe ask "Quali gare scadono questa settimana?" --details
+```
+
+```powershell
+.venv\Scripts\gare-agent.exe chat
+```
+
+Con un modello locale, dopo aver installato Ollama e scaricato il modello:
+
+```powershell
+.venv\Scripts\gare-agent.exe ask "Cosa è uscito oggi?" --model ollama:qwen3:8b
+```
+
+`--details` mostra modello, versione del prompt, strumenti usati, token, costo stimato e durata.
 
 ## Sicurezza
 
@@ -47,6 +89,13 @@ Tutti gli strumenti sono **in sola lettura** e restituiscono JSON compatto.
 - **Log di ogni chiamata** su stderr in JSON: strumento, parametri, esito, durata.
 - **Identità pronta:** il client inoltra un token `Bearer` se configurato (login aziendale, Fase 4).
 - **Versioni fissate:** dipendenze dirette in `pyproject.toml`, tutte le altre in `constraints.txt`.
+- **Il ciclo esegue solo gli strumenti di `radar-gare`:** un nome diverso riceve un errore senza
+  chiamare nulla.
+- **Limiti per domanda** su passaggi, strumenti, token e tempo.
+- **Rifiuti del modello gestiti:** risposta chiara all'utente, e la conversazione non conserva il
+  passaggio rifiutato.
+- **Nessuna domanda nei log a livello INFO:** il log `agent_run` riporta modello, esito, strumenti,
+  token, costo e durata.
 
 ## Requisiti
 
@@ -68,6 +117,9 @@ Variabili d'ambiente (esempio in `.env.example`):
 | `GARE_BACKEND_URL` | `http://localhost:8000` | Indirizzo del backend |
 | `GARE_BACKEND_TIMEOUT_SECONDS` | `10` | Tempo massimo di attesa per chiamata |
 | `GARE_LOG_LEVEL` | `INFO` | Livello dei log |
+| `GARE_AGENT_MODEL` | `anthropic:claude-opus-5-5` | Modello: `anthropic:<modello>` oppure `ollama:<modello>` |
+| `GARE_AGENT_EFFORT` | `medium` | Impegno di ragionamento per Claude: `low`, `medium`, `high`, `xhigh`, `max` |
+| `GARE_OLLAMA_URL` | `http://localhost:11434` | Indirizzo di Ollama |
 
 ## Test
 
@@ -87,6 +139,28 @@ Prova sul backend reale avviato in locale (esclusa dalla suite normale):
 ```powershell
 $env:GARE_BACKEND_URL = "http://127.0.0.1:8000"; .venv\Scripts\python.exe -m pytest -m live
 ```
+
+## Test di regressione dei modelli
+
+I casi sono in `evals/cases.yaml`: 30 domande in 9 categorie (ricerca, dettaglio, scadenze, sezioni,
+quadro generale, dati mancanti, fuori ambito, richieste di scrittura, prompt injection). Girano su un
+insieme fisso di 10 gare fittizie (`evals/data/tenders.json`, data di riferimento 16/11/2026) servito
+da un backend simulato, quindi il risultato non dipende dal giorno né dal database.
+
+La correzione è automatica, senza un altro modello giudice: controlla gli strumenti chiamati, i testi
+che la risposta deve contenere (per esempio il numero di pubblicazione giusto) e quelli che non deve
+contenere.
+
+```powershell
+.venv\Scripts\python.exe -m evals.run --model anthropic:claude-opus-5-5 --model ollama:qwen3:8b
+```
+
+Opzioni: `--case <id>` e `--category <nome>` per scegliere i casi, `--limit N` per misurare il costo
+su pochi casi, `--repeat N` per ripetere ogni caso. Il risultato è una tabella con i casi superati
+per categoria, i token, il costo stimato e il tempo medio; il dettaglio di ogni risposta va in
+`evals/results/` (fuori da git).
+
+Con Claude ogni giro costa: prima di un giro completo si misura il costo con `--limit`.
 
 ## Avviare il backend in locale senza Docker
 
@@ -118,6 +192,13 @@ src/gare_agent/
   tools.py           i 5 strumenti, indipendenti da MCP
   mcp_server.py      server MCP che espone gli strumenti
   logging_setup.py   log JSON su stderr
+  agent/             ciclo dell'agente, adattatori dei modelli, prompt, riga di comando
+evals/
+  cases.yaml         casi di regressione
+  data/              gare fittizie dei casi
+  backend.py         backend simulato per i casi
+  grading.py         correzione automatica
+  run.py             esecuzione e tabella dei risultati
 tests/
   contract/          copia del contratto API del backend
   fixtures/          risposte d'esempio delle API /api

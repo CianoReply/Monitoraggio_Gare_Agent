@@ -54,7 +54,7 @@ async def test_search_maps_filters_and_summarizes(backend: FakeBackend) -> None:
         "title": "Servizi di sviluppo e manutenzione evolutiva del sistema informativo regionale",
         "buyer": "Regione Lombardia - ARIA S.p.A.",
         "relevance_score": 5,
-        "submission_deadline": "2026-11-20T12:00:00+01:00",
+        "submission_deadline": "2026-11-20 12:00",
         "estimated_value": 2400000.0,
         "currency": "EUR",
         "report_status": "to_review",
@@ -240,6 +240,6 @@ async def test_get_overview(backend: FakeBackend) -> None:
         "deadlines_next_7_days": 5,
         "reports_to_verify": 3,
         "monitoring_state": "ok",
-        "last_run_at": "2026-10-15T06:03",
-        "next_run_at": "2026-10-16T06:00",
+        "last_run_at": "2026-10-15 06:03",
+        "next_run_at": "2026-10-16 06:00",
     }

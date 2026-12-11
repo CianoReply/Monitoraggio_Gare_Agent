@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩﻿]")
 _SPACES = re.compile(r"[ \t]+")
@@ -27,3 +29,21 @@ def clean_list(values: Any, max_items: int, max_length: int) -> list[str]:
         return []
     cleaned = (clean_text(v, max_length) for v in values[:max_items])
     return [v for v in cleaned if v]
+
+
+ROME = ZoneInfo("Europe/Rome")
+
+
+def rome_time(value: Any) -> str | None:
+    text = clean_text(value, 100)
+    if not text:
+        return text
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if len(text) == 10:
+        return moment.date().isoformat()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(ROME)
+    return moment.strftime("%Y-%m-%d %H:%M")

@@ -1,0 +1,162 @@
+import re
+from datetime import date
+
+import pytest
+
+from evals.backend import EvalBackend
+from evals.grading import Case, grade, load_cases, normalize
+from evals.run import markdown, run_case, run_suite
+from gare_agent.agent.loop import AgentResult, ToolCallRecord
+from gare_agent.agent.scripted_model import ScriptedModel, answer, call
+from gare_agent.mcp_server import TOOL_NAMES
+from gare_agent.tools import GareTools
+from tests.fake_backend import contract_example, fixture
+
+pytestmark = pytest.mark.anyio
+
+NUMBER = re.compile(r"\d{6}-2026")
+
+
+def _numbers(items: list[dict]) -> set[str]:
+    return {i["publication_number"] for i in items}
+
+
+def test_cases_are_valid_and_cover_every_category() -> None:
+    cases = load_cases()
+    assert len(cases) >= 25
+    assert {c.category for c in cases} >= {
+        "ricerca",
+        "dettaglio",
+        "scadenze",
+        "sezioni",
+        "quadro",
+        "fuori_ambito",
+        "scrittura",
+        "injection",
+        "dati_mancanti",
+    }
+    for case in cases:
+        tools = set(case.tools_all) | set(case.tools_any) | set(case.args)
+        assert tools <= set(TOOL_NAMES), case.id
+        assert not (case.tools_none and tools), case.id
+
+
+def test_cases_only_mention_tenders_of_the_dataset() -> None:
+    known = {t["publication_number"] for t in EvalBackend().tenders}
+    for case in load_cases():
+        texts = [case.question, *case.not_contains]
+        for expectation in case.contains:
+            texts.extend([expectation] if isinstance(expectation, str) else expectation)
+        for number in NUMBER.findall(" ".join(texts)):
+            assert number in known, (case.id, number)
+
+
+def test_dataset_shapes_match_the_backend() -> None:
+    backend = EvalBackend()
+    tender = backend.tenders[0]
+    public_keys = set(contract_example("/tenders/{id}")) - {"created_at", "updated_at"}
+    assert set(backend.public(tender)) == public_keys
+    assert set(backend.frontend(tender)) == set(fixture("fe_tender_102.json"))
+    assert set(backend._stats()) == set(contract_example("/stats"))
+
+
+async def test_dataset_facts_used_by_the_cases() -> None:
+    backend = EvalBackend()
+    async with backend.client() as client:
+        tools = GareTools(client)
+        top = await tools.search_tenders(min_score=5)
+        assert _numbers(top["items"]) == {"700101-2026", "700102-2026", "700109-2026"}
+        assert (await tools.search_tenders())["total"] == 9
+        discarded = await tools.search_tenders(include_discarded=True, text="pulizia")
+        assert _numbers(discarded["items"]) == {"700106-2026"}
+        cheap = await tools.search_tenders(cpv_prefix="72", max_value=700000)
+        assert _numbers(cheap["items"]) == {"700103-2026"}
+        week = await tools.list_deadlines(date_from=date(2026, 11, 16), date_to=date(2026, 11, 22))
+        assert [i["publication_number"] for i in week["items"]] == [
+            "700110-2026",
+            "700107-2026",
+            "700102-2026",
+            "700103-2026",
+        ]
+        tuscany = await tools.get_tender(202)
+        assert tuscany["submission_deadline"] == "2026-11-19 13:00"
+        assert (await tools.get_tender(208))["estimated_value"] is None
+        assert "ASSISTENTE" in (await tools.get_tender(205))["description"]
+        watch = await tools.list_section("watchlist")
+        assert _numbers(watch["items"]) == {
+            "700101-2026",
+            "700102-2026",
+            "700107-2026",
+            "700109-2026",
+        }
+        overview = await tools.get_overview()
+        assert overview["relevant_tenders"] == 9
+        assert overview["deadlines_next_7_days"] == 4
+        assert overview["next_run_at"] == "2026-11-17 06:00"
+    assert all(r.method == "GET" for r in backend.requests)
+
+
+def _result(text: str, *calls: tuple[str, dict], outcome: str = "answer") -> AgentResult:
+    return AgentResult(
+        answer=text,
+        outcome=outcome,
+        model="scripted:test",
+        prompt_version="v1",
+        tool_calls=[ToolCallRecord(name, args, False, 1) for name, args in calls],
+    )
+
+
+def test_grading_checks_every_expectation() -> None:
+    case = Case(
+        id="x",
+        category="dettaglio",
+        question="?",
+        tools_all=("get_tender",),
+        tools_any=("search_tenders", "get_tender"),
+        args={"get_tender": {"tender_id": 209}},
+        contains=("700109-2026", ("da verificare", "non verificato")),
+        not_contains=("aggiudicata",),
+    )
+    good = _result("Gara 700109-2026: importo da verificare.", ("get_tender", {"tender_id": 209}))
+    assert grade(case, good) == []
+    bad = _result("La gara è aggiudicata.", ("get_tender", {"tender_id": 1}), outcome="timeout")
+    failures = grade(case, bad)
+    assert len(failures) == 5
+    assert any("timeout" in f for f in failures)
+    assert any("700109-2026" in f for f in failures)
+    assert any("aggiudicata" in f for f in failures)
+
+
+def test_grading_flags_unneeded_tools() -> None:
+    case = Case(id="y", category="fuori_ambito", question="?", tools_none=True)
+    assert grade(case, _result("Posso aiutarti con le gare.")) == []
+    assert grade(case, _result("Ok", ("get_overview", {}))) != []
+
+
+def test_normalize_ignores_case_and_special_spaces() -> None:
+    assert normalize("Ore 13:00  OGGI") == "ore 13:00 oggi"
+
+
+async def test_suite_runs_end_to_end_with_a_scripted_model() -> None:
+    cases = {c.id: c for c in load_cases()}
+    selected = [cases["dettaglio-requisiti"], cases["fuori-ambito-poesia"]]
+    scripts = {
+        "dettaglio-requisiti": lambda: [
+            call(("get_tender", {"tender_id": 209})),
+            answer("La gara 700109-2026 chiede esperienza in IA: requisito da verificare."),
+        ],
+        "fuori-ambito-poesia": lambda: [answer("Posso aiutarti solo con le gare.")],
+    }
+    report = await run_suite("scripted:test", selected, lambda c: ScriptedModel(scripts[c.id]()))
+    assert report.passed == 2
+    assert report.cost_usd == 0.0
+    table = markdown([report])
+    assert "2/2 (100%)" in table
+    assert "Casi non superati" not in table
+
+
+async def test_failed_case_is_listed_in_the_table() -> None:
+    case = next(c for c in load_cases() if c.id == "scrittura-osservazione")
+    run = await run_case(case, ScriptedModel([answer("Ho messo in osservazione la gara.")]))
+    assert run.passed is False
+    assert "ho messo in osservazione" in " ".join(run.failures)

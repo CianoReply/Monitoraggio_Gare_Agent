@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from gare_agent.config import Settings, load_settings
-from gare_agent.text import ELLIPSIS, clean_list, clean_text
+from gare_agent.text import ELLIPSIS, clean_list, clean_text, rome_time
 
 
 def test_default_settings() -> None:
@@ -74,3 +74,21 @@ def test_clean_text_truncates_with_ellipsis() -> None:
 def test_clean_list_limits_and_skips_empty() -> None:
     assert clean_list(["72000000", "", None, "48000000", "30200000"], 2, 8) == ["72000000"]
     assert clean_list("non una lista", 5, 8) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-10-21T13:00:00+02:00", "2026-10-21 13:00"),
+        ("2026-11-20T12:00:00+01:00", "2026-11-20 12:00"),
+        ("2026-11-20T11:00:00Z", "2026-11-20 12:00"),
+        ("2026-07-01T10:00:00+00:00", "2026-07-01 12:00"),
+        ("2026-10-21T13:00", "2026-10-21 13:00"),
+        ("2026-10-21", "2026-10-21"),
+        ("non è una data", "non è una data"),
+        (None, None),
+        ("", ""),
+    ],
+)
+def test_rome_time_gives_italian_local_time(value, expected) -> None:
+    assert rome_time(value) == expected

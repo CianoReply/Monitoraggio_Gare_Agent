@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any, Literal
 
 from gare_agent.backend_client import BackendClient, InvalidRequestError, NotFoundError
-from gare_agent.text import clean_list, clean_text
+from gare_agent.text import clean_list, clean_text, rome_time
 
 PAGE_SIZE = 20
 MAX_PAGE = 1000
@@ -64,7 +64,7 @@ def tender_summary(raw: dict[str, Any]) -> dict[str, Any]:
         "title": clean_text(raw.get("title"), TITLE_LEN),
         "buyer": clean_text(raw.get("buyer_name"), NAME_LEN),
         "relevance_score": _integer(raw.get("relevance_score")),
-        "submission_deadline": clean_text(raw.get("submission_deadline"), SHORT_LEN),
+        "submission_deadline": rome_time(raw.get("submission_deadline")),
         "estimated_value": _number(raw.get("estimated_value")),
         "currency": clean_text(raw.get("currency"), SHORT_LEN),
         "report_status": clean_text(raw.get("report_status"), SHORT_LEN),
@@ -93,7 +93,7 @@ def section_item(raw: dict[str, Any]) -> dict[str, Any]:
         "title": clean_text(raw.get("title"), TITLE_LEN),
         "buyer": clean_text(raw.get("buyer_name"), NAME_LEN),
         "relevance_score": _integer(raw.get("relevance_score")),
-        "submission_deadline": clean_text(raw.get("submission_deadline"), SHORT_LEN),
+        "submission_deadline": rome_time(raw.get("submission_deadline")),
         "estimated_value": _number(raw.get("estimated_value")),
         "report_status": "none" if report_status == "absent" else clean_text(report_status, 20),
         "watch_status": clean_text(raw.get("watch_status"), SHORT_LEN),
@@ -108,7 +108,7 @@ def _report(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     return {
         "status": clean_text(raw.get("status"), SHORT_LEN),
         "ai_label": clean_text(raw.get("ai_label"), NAME_LEN),
-        "generated_at": clean_text(raw.get("generated_at"), SHORT_LEN),
+        "generated_at": rome_time(raw.get("generated_at")),
         "summary": clean_text(raw.get("summary"), SUMMARY_LEN),
         "fields": [
             {
@@ -211,7 +211,7 @@ class GareTools:
             "estimated_value": _number(raw.get("estimated_value")),
             "currency": clean_text(raw.get("currency"), SHORT_LEN),
             "publication_date": clean_text(raw.get("publication_date"), SHORT_LEN),
-            "submission_deadline": clean_text(raw.get("submission_deadline"), SHORT_LEN),
+            "submission_deadline": rome_time(raw.get("submission_deadline")),
             "relevance_score": _integer(raw.get("relevance_score")),
             "is_relevant": raw.get("is_relevant") is True,
             "discard_reason": clean_text(raw.get("discard_reason"), REASON_LEN),
@@ -239,7 +239,7 @@ class GareTools:
                     "publication_number": clean_text(d.get("publication_number"), SHORT_LEN),
                     "title": clean_text(d.get("title"), TITLE_LEN),
                     "buyer": clean_text(d.get("buyer_name"), NAME_LEN),
-                    "submission_deadline": clean_text(d.get("submission_deadline"), SHORT_LEN),
+                    "submission_deadline": rome_time(d.get("submission_deadline")),
                     "relevance_score": _integer(d.get("relevance_score")),
                     "days_left": _integer(d.get("days_left")),
                     "urgency": clean_text(d.get("urgency"), SHORT_LEN),
@@ -270,6 +270,6 @@ class GareTools:
             "deadlines_next_7_days": _integer(stats.get("deadlines_next_7_days")),
             "reports_to_verify": _integer(stats.get("reports_to_verify")),
             "monitoring_state": clean_text(status.get("state"), SHORT_LEN),
-            "last_run_at": clean_text(status.get("last_run_at"), SHORT_LEN),
-            "next_run_at": clean_text(status.get("next_run_at"), SHORT_LEN),
+            "last_run_at": rome_time(status.get("last_run_at")),
+            "next_run_at": rome_time(status.get("next_run_at")),
         }
