@@ -35,6 +35,12 @@ function Has-Python {
     return ($LASTEXITCODE -eq 0)
 }
 
+function Has-Node {
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $false }
+    $version = (& node --version) -replace '^v', ''
+    return ([int]($version.Split('.')[0]) -ge 20)
+}
+
 function Wait-Url($url, $seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
@@ -54,7 +60,7 @@ foreach ($path in @($be, $fe)) {
 
 Step "Programmi necessari"
 Ensure-Package "Python.Python.3.12" { Has-Python }
-Ensure-Package "OpenJS.NodeJS.LTS" { [bool](Get-Command node -ErrorAction SilentlyContinue) }
+Ensure-Package "OpenJS.NodeJS.LTS" { Has-Node }
 Ensure-Package "Ollama.Ollama" { [bool](Get-Command ollama -ErrorAction SilentlyContinue) }
 
 Step "Impostazioni di Ollama per la scheda video"
@@ -82,6 +88,7 @@ ollama pull qwen3-embedding:0.6b; Check "Download del modello di embedding"
 
 $dbUrl = "sqlite:///" + ((Join-Path $radar "radar.db") -replace '\\', '/')
 $embeddingUrl = "http://localhost:11434/v1"
+$env:EMBEDDING_TIMEOUT = "120"
 
 Step "Backend"
 Push-Location $be
@@ -128,7 +135,7 @@ try {
 }
 
 Step "Avvio dei tre servizi in tre finestre"
-$backendCommand = "Set-Location '$be'; `$env:DATABASE_URL = '$dbUrl'; `$env:EMBEDDING_URL = '$embeddingUrl'; .venv\Scripts\uvicorn.exe backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1"
+$backendCommand = "Set-Location '$be'; `$env:DATABASE_URL = '$dbUrl'; `$env:EMBEDDING_URL = '$embeddingUrl'; `$env:EMBEDDING_TIMEOUT = '120'; .venv\Scripts\uvicorn.exe backend.api.main:app --host 127.0.0.1 --port 8000 --workers 1"
 $agentCommand = "Set-Location '$agentRoot'; `$env:GARE_BACKEND_URL = 'http://127.0.0.1:8000'; .\scripts\avvia-assistente.ps1 -Model '$Model'"
 $frontendCommand = "Set-Location '$fe'; `$env:VITE_USE_MOCKS = 'false'; `$env:VITE_API_BASE_URL = 'http://localhost:8000/api'; npm run dev"
 foreach ($command in @($backendCommand, $agentCommand, $frontendCommand)) {

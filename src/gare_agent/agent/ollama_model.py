@@ -130,6 +130,14 @@ def metrics_from(body: dict[str, Any]) -> dict[str, int] | None:
     return metrics or None
 
 
+def keep_alive_param(value: str) -> str | int:
+    return int(value) if value.lstrip("-").isdigit() else value
+
+
+def _detail(text: str) -> str:
+    return text.strip()[:300]
+
+
 def _chunk(line: str) -> dict[str, Any]:
     try:
         chunk = json.loads(line)
@@ -218,7 +226,7 @@ class OllamaModel:
             "tools": tools_param(tools),
             "stream": True,
             "options": self._options,
-            "keep_alive": self._keep_alive,
+            "keep_alive": keep_alive_param(self._keep_alive),
         }
         if self._think is not None:
             body["think"] = self._think
@@ -232,7 +240,11 @@ class OllamaModel:
         try:
             async with self._http.stream("POST", "/api/chat", json=body) as response:
                 if response.status_code != 200:
-                    logger.warning("ollama_status_error", extra={"status": response.status_code})
+                    detail = _detail((await response.aread()).decode("utf-8", "replace"))
+                    logger.warning(
+                        "ollama_status_error",
+                        extra={"status": response.status_code, "detail": detail},
+                    )
                     raise ModelError(MSG_ERROR)
                 payload = await collect_stream(response.aiter_lines(), listener)
         except httpx.TransportError as exc:
@@ -251,6 +263,10 @@ class OllamaModel:
         except httpx.TransportError as exc:
             raise ModelError(MSG_UNAVAILABLE) from exc
         if response.status_code != 200:
+            logger.warning(
+                "ollama_status_error",
+                extra={"status": response.status_code, "detail": _detail(response.text)},
+            )
             raise ModelError(MSG_ERROR)
         try:
             payload = response.json()

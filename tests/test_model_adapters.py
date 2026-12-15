@@ -465,7 +465,7 @@ async def test_ollama_warm_up_loads_the_model_with_the_fixed_prompt() -> None:
     assert seen["messages"][0] == {"role": "system", "content": "sistema"}
     assert seen["tools"][0]["function"]["name"] == "get_tender"
     assert seen["stream"] is False
-    assert seen["keep_alive"] == "-1"
+    assert seen["keep_alive"] == -1
     assert seen["options"]["num_predict"] == 1
     assert metrics == {"load_ms": 2000}
 
@@ -495,3 +495,19 @@ def test_ollama_options_from_environment() -> None:
     for bad in ({"GARE_OLLAMA_KEEP_ALIVE": "per sempre"}, {"GARE_OLLAMA_NUM_CTX": "100"}):
         with pytest.raises(ValueError):
             load_settings(bad)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("-1", -1), ("0", 0), ("300", 300), ("30m", "30m"), ("2h", "2h")]
+)
+def test_ollama_keep_alive_without_unit_is_sent_as_a_number(value: str, expected) -> None:
+    assert ollama_model.keep_alive_param(value) == expected
+
+
+async def test_ollama_error_details_are_logged_not_shown(caplog) -> None:
+    model = _ollama(lambda r: httpx.Response(400, json={"error": "time: missing unit in duration"}))
+    with pytest.raises(ModelError) as raised:
+        await model.complete("s", HISTORY, [SPEC])
+    assert raised.value.message == ollama_model.MSG_ERROR
+    assert "missing unit" not in raised.value.message
+    assert any("missing unit" in getattr(r, "detail", "") for r in caplog.records)
