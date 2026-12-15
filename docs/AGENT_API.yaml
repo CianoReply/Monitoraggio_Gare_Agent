@@ -45,9 +45,14 @@ paths:
       responses:
         "200":
           description: |
-            Stream Server-Sent Events. Ordine: `start`, zero o più `step`, poi `answer` e `done`.
-            In caso di errore imprevisto o di agente occupato arriva un solo `error` e lo stream
-            si chiude. Ogni 15 secondi può arrivare un commento di keep-alive (riga `: ping`).
+            Stream Server-Sent Events. Ordine: `start`, zero o più `step` e `delta`, poi `answer` e
+            `done`. In caso di errore imprevisto o di agente occupato arriva un solo `error` e lo
+            stream si chiude. Ogni 15 secondi può arrivare un commento di keep-alive (riga `: ping`).
+
+            I `delta` sono il testo del modello mentre lo scrive (oggi solo con i modelli Ollama):
+            appartengono al passaggio aperto dall'ultimo `step` `model_request` e sono una bozza non
+            ancora controllata. Fa fede solo `answer`, che arriva dopo il controllo delle fonti e
+            può essere diverso dalla bozza.
           content:
             text/event-stream:
               schema:
@@ -57,6 +62,8 @@ paths:
                   $ref: "#/components/schemas/StartEvent"
                 step:
                   $ref: "#/components/schemas/StepEvent"
+                delta:
+                  $ref: "#/components/schemas/DeltaEvent"
                 answer:
                   $ref: "#/components/schemas/AnswerEvent"
                 done:
@@ -97,7 +104,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, busy, model, prompt_version]
+                required: [status, busy, model, prompt_version, warm_up]
                 properties:
                   status:
                     const: ok
@@ -109,6 +116,12 @@ paths:
                   prompt_version:
                     type: string
                     examples: ["v3"]
+                  warm_up:
+                    type: string
+                    enum: ["off", running, ready, failed]
+                    description: |
+                      Preparazione del modello locale all'avvio (caricamento in memoria e lettura
+                      del prompt fisso): `off` se disattivata o con Claude.
 components:
   schemas:
     Error:
@@ -224,9 +237,23 @@ components:
           type: string
         elapsed_ms:
           type: integer
+        metrics:
+          type: object
+          description: |
+            Solo in model_response con i modelli Ollama: token letti (`prompt_tokens`, `prompt_ms`),
+            token scritti (`output_tokens`, `output_ms`) e tempo di caricamento (`load_ms`).
+          additionalProperties:
+            type: integer
         message:
           type: string
           description: Solo in model_error
+    DeltaEvent:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: Pezzo di testo da aggiungere alla bozza del passaggio in corso
     AnswerEvent:
       type: object
       required: [text, outcome]

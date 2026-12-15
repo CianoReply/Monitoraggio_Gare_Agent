@@ -21,6 +21,7 @@ from gare_agent.agent.types import (
     ToolResults,
     ToolSpec,
     UserMessage,
+    text_listener,
 )
 from gare_agent.config import Settings, load_settings
 
@@ -258,7 +259,9 @@ async def test_ollama_request_and_tool_calls() -> None:
     assert seen["url"] == "http://localhost:11434/api/chat"
     body = seen["body"]
     assert body["model"] == "qwen3:8b"
-    assert body["stream"] is False
+    assert body["stream"] is True
+    assert body["keep_alive"] == "30m"
+    assert body["options"]["num_ctx"] == 16384
     assert body["options"]["temperature"] == 0
     assert body["tools"][0]["function"]["name"] == "get_tender"
     assert turn.stop == "tool_calls"
@@ -371,3 +374,124 @@ async def test_ollama_think_flag_is_sent_only_when_set(think, expected) -> None:
 def test_ollama_think_from_environment() -> None:
     assert load_settings({"GARE_OLLAMA_THINK": "false"}).ollama_think is False
     assert load_settings({}).ollama_think is None
+
+
+def _ndjson(*chunks: dict[str, Any]) -> bytes:
+    return "\n".join(json.dumps(c) for c in chunks).encode()
+
+
+async def test_ollama_streams_text_and_reports_speed() -> None:
+    body = _ndjson(
+        {"message": {"role": "assistant", "content": "Ecco "}, "done": False},
+        {"message": {"role": "assistant", "content": "le gare."}, "done": False},
+        {
+            "message": {"role": "assistant", "content": ""},
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 1200,
+            "prompt_eval_duration": 4_000_000_000,
+            "eval_count": 30,
+            "eval_duration": 3_000_000_000,
+            "load_duration": 5_000_000,
+        },
+    )
+    deltas: list[str] = []
+    token = text_listener.set(deltas.append)
+    try:
+        model = _ollama(lambda r: httpx.Response(200, content=body))
+        turn = await model.complete("s", HISTORY, [SPEC])
+    finally:
+        text_listener.reset(token)
+    assert deltas == ["Ecco ", "le gare."]
+    assert (turn.text, turn.stop) == ("Ecco le gare.", "answer")
+    assert (turn.usage.input_tokens, turn.usage.output_tokens) == (1200, 30)
+    assert turn.metrics == {
+        "prompt_tokens": 1200,
+        "prompt_ms": 4000,
+        "output_tokens": 30,
+        "output_ms": 3000,
+        "load_ms": 5,
+    }
+
+
+async def test_ollama_collects_tool_calls_from_chunks() -> None:
+    body = _ndjson(
+        {
+            "message": {
+                "content": "",
+                "tool_calls": [{"function": {"name": "get_tender", "arguments": {"tender_id": 1}}}],
+            }
+        },
+        {
+            "message": {
+                "content": "",
+                "tool_calls": [{"function": {"name": "get_overview", "arguments": {}}}],
+            }
+        },
+        {"message": {"content": ""}, "done": True, "done_reason": "stop"},
+    )
+    turn = await _ollama(lambda r: httpx.Response(200, content=body)).complete("s", HISTORY, [SPEC])
+    assert turn.stop == "tool_calls"
+    assert [c.name for c in turn.tool_calls] == ["get_tender", "get_overview"]
+    assert turn.tool_calls[0].id != turn.tool_calls[1].id
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _ndjson({"message": {"content": "Ecco"}}, {"error": "model crashed"}),
+        b'{"message": {"content": "Ecco"}}\n[1, 2]',
+    ],
+)
+async def test_ollama_broken_streams_become_readable(body: bytes) -> None:
+    with pytest.raises(ModelError) as raised:
+        await _ollama(lambda r: httpx.Response(200, content=body)).complete("s", HISTORY, [SPEC])
+    assert raised.value.message in (ollama_model.MSG_ERROR, ollama_model.MSG_INVALID)
+
+
+async def test_ollama_warm_up_loads_the_model_with_the_fixed_prompt() -> None:
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"message": {"content": "S"}, "done": True, "load_duration": 2_000_000_000},
+        )
+
+    model = OllamaModel("m", keep_alive="-1", transport=httpx.MockTransport(handler))
+    metrics = await model.warm_up("sistema", [SPEC])
+    await model.aclose()
+    assert seen["messages"][0] == {"role": "system", "content": "sistema"}
+    assert seen["tools"][0]["function"]["name"] == "get_tender"
+    assert seen["stream"] is False
+    assert seen["keep_alive"] == "-1"
+    assert seen["options"]["num_predict"] == 1
+    assert metrics == {"load_ms": 2000}
+
+
+async def test_ollama_warm_up_errors_become_readable() -> None:
+    model = _ollama(lambda r: httpx.Response(500, json={"error": "no"}))
+    with pytest.raises(ModelError):
+        await model.warm_up("s", [SPEC])
+
+
+def test_ollama_options_from_environment() -> None:
+    settings = load_settings(
+        {
+            "GARE_OLLAMA_NUM_CTX": "8192",
+            "GARE_OLLAMA_KEEP_ALIVE": "-1",
+            "GARE_OLLAMA_WARM_UP": "false",
+        }
+    )
+    assert (settings.ollama_context_tokens, settings.ollama_keep_alive) == (8192, "-1")
+    assert settings.ollama_warm_up is False
+    local = build_model("ollama:x", settings)
+    assert local._options["num_ctx"] == 8192
+    assert local._keep_alive == "-1"
+    defaults = Settings()
+    assert (defaults.ollama_context_tokens, defaults.ollama_keep_alive) == (16384, "30m")
+    assert defaults.ollama_warm_up is True
+    for bad in ({"GARE_OLLAMA_KEEP_ALIVE": "per sempre"}, {"GARE_OLLAMA_NUM_CTX": "100"}):
+        with pytest.raises(ValueError):
+            load_settings(bad)

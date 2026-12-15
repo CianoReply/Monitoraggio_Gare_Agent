@@ -22,7 +22,7 @@ from starlette.routing import Route
 
 from gare_agent.agent.loop import MAX_QUESTION_CHARS, Agent, AgentResult
 from gare_agent.agent.trace import new_id
-from gare_agent.agent.types import Entry
+from gare_agent.agent.types import Entry, ModelError, text_listener
 from gare_agent.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,7 @@ CONVERSATION_TTL_SECONDS = 3600.0
 PING_SECONDS = 15
 MAX_THINKING_CHARS = 20_000
 MAX_TEXT_CHARS = 4_000
+DELTA_EVENT = "answer_delta"
 
 MSG_BUSY = "L'assistente sta già rispondendo a un'altra domanda. Riprova tra poco."
 MSG_INTERNAL = "Si è verificato un errore interno dell'assistente. Riprova."
@@ -52,7 +53,7 @@ _STEP_FIELDS: dict[str, tuple[str, ...]] = {
     "run_started": ("model", "prompt_version"),
     "model_request": ("round",),
     "model_thinking": ("round", "thinking"),
-    "model_response": ("round", "stop", "text", "elapsed_ms"),
+    "model_response": ("round", "stop", "text", "elapsed_ms", "metrics"),
     "model_error": ("round", "message", "elapsed_ms"),
     "tool_call": ("round", "call_id", "name", "arguments"),
     "tool_result": ("round", "call_id", "name", "executed", "is_error", "elapsed_ms"),
@@ -158,6 +159,7 @@ class AgentService:
     agent: Agent
     clock: Clock = time.monotonic
     busy: bool = False
+    warm_up: str = "off"
     conversations: OrderedDict[str, _Conversation] = field(default_factory=OrderedDict)
 
     def _purge(self) -> None:
@@ -197,17 +199,26 @@ class AgentService:
         conversation_id, history, expired = self._open(requested)
         yield _sse("start", {"conversation_id": conversation_id, "expired": expired})
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        task = asyncio.create_task(
-            self.agent.ask(
-                question,
-                history,
-                conversation_id=conversation_id,
-                listener=_QueueSink(queue),
-            )
+        token = text_listener.set(
+            lambda text: queue.put_nowait({"event": DELTA_EVENT, "text": text})
         )
+        try:
+            task = asyncio.create_task(
+                self.agent.ask(
+                    question,
+                    history,
+                    conversation_id=conversation_id,
+                    listener=_QueueSink(queue),
+                )
+            )
+        finally:
+            text_listener.reset(token)
         task.add_done_callback(lambda _: queue.put_nowait(None))
         try:
             while (event := await queue.get()) is not None:
+                if event.get("event") == DELTA_EVENT:
+                    yield _sse("delta", {"text": event.get("text", "")})
+                    continue
                 yield _sse("step", stream_step(event))
             result = task.result()
         except Exception:
@@ -223,6 +234,16 @@ class AgentService:
             self._save(conversation_id, result.history)
         yield _sse("answer", {"text": result.answer, "outcome": result.outcome})
         yield _sse("done", summary(result))
+
+    async def warm(self) -> None:
+        self.warm_up = "running"
+        try:
+            await self.agent.warm_up()
+        except ModelError as exc:
+            self.warm_up = "failed"
+            logger.warning("agent_warm_up_failed", extra={"reason": exc.message})
+            return
+        self.warm_up = "ready"
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -275,6 +296,7 @@ async def health(request: Request) -> Response:
             "busy": service.busy,
             "model": service.agent.model_label,
             "prompt_version": service.agent.prompt_version,
+            "warm_up": service.warm_up,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -284,9 +306,19 @@ def create_app(settings: Settings, opener: AgentOpener, clock: Clock = time.mono
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         async with opener(settings) as agent:
-            app.state.service = AgentService(agent, clock)
+            service = AgentService(agent, clock)
+            app.state.service = service
+            warming = None
+            if settings.ollama_warm_up and agent.model_label.startswith("ollama:"):
+                warming = asyncio.create_task(service.warm())
             logger.info("agent_server_ready", extra={"model": agent.model_label})
-            yield
+            try:
+                yield
+            finally:
+                if warming is not None and not warming.done():
+                    warming.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await warming
 
     return Starlette(
         routes=[

@@ -36,6 +36,9 @@ class Settings(BaseModel):
     agent_effort: Effort = "medium"
     ollama_url: str = "http://localhost:11434"
     ollama_think: bool | None = None
+    ollama_context_tokens: int = Field(default=16384, ge=2048, le=262144)
+    ollama_keep_alive: str = Field(default="30m", pattern=r"^(-1|0|[1-9][0-9]{0,4}[smh]?)$")
+    ollama_warm_up: bool = True
     trace_enabled: bool = True
     trace_dir: str = Field(default="traces", min_length=1)
     trace_retention_days: int = Field(default=30, ge=1, le=3650)
@@ -79,6 +82,12 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         values["ollama_url"] = ollama
     if think := env.get("GARE_OLLAMA_THINK"):
         values["ollama_think"] = think.strip().lower()
+    if context := env.get("GARE_OLLAMA_NUM_CTX"):
+        values["ollama_context_tokens"] = context
+    if keep_alive := env.get("GARE_OLLAMA_KEEP_ALIVE"):
+        values["ollama_keep_alive"] = keep_alive.strip().lower()
+    if warm_up := env.get("GARE_OLLAMA_WARM_UP"):
+        values["ollama_warm_up"] = warm_up.strip().lower()
     if enabled := env.get("GARE_TRACE_ENABLED"):
         values["trace_enabled"] = enabled.strip().lower()
     if trace_dir := env.get("GARE_TRACE_DIR"):

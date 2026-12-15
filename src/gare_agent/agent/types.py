@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 StopKind = Literal["answer", "tool_calls", "max_tokens", "refusal"]
+
+TextListener = Callable[[str], None]
+
+text_listener: ContextVar[TextListener | None] = ContextVar("text_listener", default=None)
 
 
 class ModelError(Exception):
@@ -71,6 +76,7 @@ class ModelTurn:
     usage: Usage = field(default_factory=Usage)
     raw: Any = None
     thinking: str = ""
+    metrics: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)

@@ -120,6 +120,12 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 - **Motivazione:** il pannello mostra la stessa fonte di verità delle tracce, quindi quello che vede l'utente è quello che resta registrato. Le protezioni locali impediscono a una pagina web qualsiasi di usare l'agente dal browser di chi lo ha avviato (DNS rebinding, richieste da altri siti), cosa che con Claude avrebbe anche un costo.
 - **Conseguenze:** Starlette, uvicorn e sse-starlette diventano dipendenze dirette, alle versioni già installate con `mcp`. Per esporre il servizio in rete servono il login aziendale, HTTPS e conversazioni legate all'utente (Fase 4).
 
+## AG-018 – Bozza in tempo reale e modello locale preparato all'avvio
+- **Contesto:** dal tab Assistente, con il modello locale su un portatile senza GPU, l'utente aspettava circa un minuto davanti a un messaggio fisso: la risposta arrivava tutta insieme alla fine. Il tempo va soprattutto nella lettura del prompt, ripetuta a ogni passaggio, e al primo uso nel caricamento del modello.
+- **Decisione:** l'adattatore Ollama legge la risposta del modello in streaming e passa ogni pezzo di testo al servizio, che lo inoltra come evento `delta`. Il testo è una bozza: la risposta che fa fede resta l'evento `answer`, inviato dopo il controllo delle fonti (AG-015), e il frontend sostituisce la bozza con quella. All'avvio `serve` prepara il modello con una richiesta che contiene il prompt fisso e gli strumenti e chiede un solo token, così il modello è in memoria e Ollama riusa la parte di prompt già letta. Tempo di permanenza in memoria e contesto diventano impostazioni. Ogni `model_response` dei modelli Ollama riporta token letti e scritti con i tempi.
+- **Motivazione:** chi usa l'assistente vede subito che il lavoro procede e legge mentre il modello scrive; il controllo delle fonti resta l'unico che decide cosa viene mostrato come risposta. Le misure di velocità permettono di scegliere modello e impostazioni con dati, sul computer di chi lo usa.
+- **Conseguenze:** per un attimo l'utente può vedere una bozza che il controllo poi sostituisce; il frontend la marca come "in verifica". Con Claude lo streaming non è ancora attivo. Prompt e strumenti non cambiano, quindi i test di regressione restano validi.
+
 ## Punti aperti
 
 | # | Punto | Chi decide |

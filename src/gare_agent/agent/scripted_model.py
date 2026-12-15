@@ -4,7 +4,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from gare_agent.agent.types import Entry, ModelError, ModelTurn, ToolCall, ToolSpec, Usage
+from gare_agent.agent.types import (
+    Entry,
+    ModelError,
+    ModelTurn,
+    ToolCall,
+    ToolSpec,
+    Usage,
+    text_listener,
+)
 
 Step = ModelTurn | ModelError | Callable[[Sequence[Entry]], ModelTurn]
 
@@ -54,6 +62,9 @@ class ScriptedModel:
         step = self.steps.pop(0)
         if isinstance(step, ModelError):
             raise step
-        if callable(step) and not isinstance(step, ModelTurn):
-            return step(history)
-        return step
+        turn = step(history) if callable(step) and not isinstance(step, ModelTurn) else step
+        listener = text_listener.get()
+        if listener is not None and turn.text:
+            for word in turn.text.split(" "):
+                listener(word + " ")
+        return turn

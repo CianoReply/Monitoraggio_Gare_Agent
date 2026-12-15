@@ -148,9 +148,27 @@ $env:GARE_OLLAMA_THINK = "false"; .venv\Scripts\gare-agent.exe serve --model oll
 ```
 
 Ascolta solo su `http://127.0.0.1:8100` (porta diversa con `--port` o `GARE_SERVE_PORT`).
-`POST /agent/ask` risponde con uno stream di eventi: i passi della traccia in tempo reale, poi la
-risposta e il riepilogo. Il contratto è in [docs/AGENT_API.yaml](docs/AGENT_API.yaml). Fino al login
-aziendale (Fase 4) il servizio non va esposto in rete.
+`POST /agent/ask` risponde con uno stream di eventi: i passi della traccia in tempo reale, la bozza
+della risposta mentre il modello la scrive, poi la risposta controllata e il riepilogo. Il contratto è
+in [docs/AGENT_API.yaml](docs/AGENT_API.yaml). Fino al login aziendale (Fase 4) il servizio non va
+esposto in rete.
+
+### Velocità con il modello locale
+
+Senza GPU la parte più lenta è la lettura del prompt (istruzioni, strumenti, risultati), ripetuta a
+ogni passaggio. Il servizio fa tre cose per ridurre l'attesa (AG-018):
+
+- **bozza in tempo reale:** con Ollama il testo arriva al frontend mentre il modello lo scrive, marcato
+  come bozza finché il controllo delle fonti non lo approva (se lo boccia, la bozza viene sostituita);
+- **preparazione all'avvio:** appena avviato, `serve` carica il modello e gli fa leggere il prompt fisso
+  e gli strumenti, così la prima domanda non paga il caricamento e Ollama riusa la parte già letta
+  (`GET /agent/health` riporta `warm_up: ready`);
+- **modello sempre in memoria:** `GARE_OLLAMA_KEEP_ALIVE` (predefinito `30m`, `-1` per non scaricarlo
+  mai) e contesto regolabile con `GARE_OLLAMA_NUM_CTX`.
+
+Il pannello "Ragionamento dell'agente" mostra per ogni passaggio quanti token il modello ha letto e
+scritto e a che velocità: è il modo più semplice per confrontare modelli e impostazioni. La scelta del
+modello in base al computer è in [docs/MODELLI_LOCALI.md](docs/MODELLI_LOCALI.md).
 
 ## Sicurezza
 
@@ -204,6 +222,9 @@ Variabili d'ambiente (esempio in `.env.example`):
 | `GARE_AGENT_EFFORT` | `medium` | Impegno di ragionamento per Claude: `low`, `medium`, `high`, `xhigh`, `max` |
 | `GARE_OLLAMA_URL` | `http://localhost:11434` | Indirizzo di Ollama |
 | `GARE_OLLAMA_THINK` | non impostato | `false` per spegnere il ragionamento dei modelli Ollama che lo hanno attivo di default |
+| `GARE_OLLAMA_NUM_CTX` | `16384` | Contesto del modello locale in token (2048–262144) |
+| `GARE_OLLAMA_KEEP_ALIVE` | `30m` | Quanto Ollama tiene il modello in memoria dopo l'ultima domanda (`-1` sempre) |
+| `GARE_OLLAMA_WARM_UP` | `true` | Prepara il modello locale all'avvio di `serve` |
 | `GARE_TRACE_ENABLED` | `true` | Scrittura delle tracce |
 | `GARE_TRACE_DIR` | `traces` | Cartella delle tracce |
 | `GARE_TRACE_RETENTION_DAYS` | `30` | Giorni di conservazione delle tracce |

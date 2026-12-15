@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
@@ -13,7 +14,7 @@ from gare_agent.agent.loop import Agent
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
 from gare_agent.agent.toolbox import connect
 from gare_agent.agent.trace import MemorySink, Tracer
-from gare_agent.agent.types import ModelTurn, Usage
+from gare_agent.agent.types import ModelError, ModelTurn, Usage
 from gare_agent.config import Settings, load_settings
 from gare_agent.mcp_server import build_server
 from tests.fake_backend import FakeBackend
@@ -236,7 +237,13 @@ def test_get_is_not_allowed_on_ask(backend: FakeBackend) -> None:
 def test_health(backend: FakeBackend) -> None:
     with _client(backend, ScriptedModel([])) as client:
         body = client.get("/agent/health").json()
-    assert body == {"status": "ok", "busy": False, "model": "scripted:test", "prompt_version": "v3"}
+    assert body == {
+        "status": "ok",
+        "busy": False,
+        "model": "scripted:test",
+        "prompt_version": "v3",
+        "warm_up": "off",
+    }
 
 
 def test_no_cors_headers(backend: FakeBackend) -> None:
@@ -336,3 +343,83 @@ def test_contract_lists_the_streamed_events() -> None:
     body = spec["paths"]["/agent/ask"]["post"]["requestBody"]["content"]["application/json"]
     assert set(body["schema"]["properties"]) == set(server.AskBody.model_fields)
     assert body["schema"]["properties"]["question"]["maxLength"] == server.MAX_QUESTION_CHARS
+
+
+def test_draft_text_is_streamed_before_the_checked_answer(backend: FakeBackend) -> None:
+    model = ScriptedModel(
+        [
+            call(("get_tender", {"tender_id": 102}), text="Leggo la gara."),
+            answer("La gara 231877-2026 (id 102) è aperta."),
+        ]
+    )
+    with _client(backend, model) as client:
+        events = _events(_ask(client, {"question": "Com'è la gara 102?"}).text)
+    names = [name for name, _ in events]
+    last_request = max(
+        i for i, (n, d) in enumerate(events) if n == "step" and d["event"] == "model_request"
+    )
+    deltas = [d["text"] for n, d in events[last_request:] if n == "delta"]
+    assert "".join(deltas).strip() == "La gara 231877-2026 (id 102) è aperta."
+    assert names.index("delta") < names.index("answer")
+    assert all(set(d) == {"text"} for n, d in events if n == "delta")
+
+
+def test_model_metrics_reach_the_panel() -> None:
+    step = server.stream_step(
+        {
+            "event": "model_response",
+            "seq": 4,
+            "ts": "t",
+            "round": 1,
+            "stop": "answer",
+            "text": "Ok",
+            "elapsed_ms": 900,
+            "metrics": {"prompt_tokens": 10, "prompt_ms": 100},
+        }
+    )
+    assert step["metrics"] == {"prompt_tokens": 10, "prompt_ms": 100}
+
+
+class _WarmModel(ScriptedModel):
+    def __init__(self, fail: bool = False) -> None:
+        super().__init__([])
+        self.fail = fail
+        self.warmed: list[tuple[str, int]] = []
+
+    @property
+    def label(self) -> str:
+        return "ollama:finto"
+
+    async def warm_up(self, system: str, tools) -> dict[str, int]:
+        self.warmed.append((system, len(tools)))
+        if self.fail:
+            raise ModelError("Il modello locale non risponde: verificare che Ollama sia avviato.")
+        return {"load_ms": 1}
+
+
+def _health_after_warm_up(client: TestClient) -> dict[str, Any]:
+    for _ in range(100):
+        body = client.get("/agent/health").json()
+        if body["warm_up"] not in ("off", "running"):
+            return body
+        time.sleep(0.01)
+    return body
+
+
+@pytest.mark.parametrize(("fail", "state"), [(False, "ready"), (True, "failed")])
+def test_local_model_is_warmed_up_at_start(backend: FakeBackend, fail: bool, state: str) -> None:
+    model = _WarmModel(fail)
+    with _client(backend, model) as client:
+        body = _health_after_warm_up(client)
+    assert body["warm_up"] == state
+    assert len(model.warmed) == 1
+    system, tools = model.warmed[0]
+    assert "Radar Gare IT" in system and tools == 5
+
+
+def test_warm_up_can_be_disabled(backend: FakeBackend) -> None:
+    model = _WarmModel()
+    app = server.create_app(Settings(ollama_warm_up=False), _opener(backend, model))
+    with TestClient(app, base_url=LOCAL) as client:
+        assert client.get("/agent/health").json()["warm_up"] == "off"
+    assert model.warmed == []

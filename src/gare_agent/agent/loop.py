@@ -152,6 +152,19 @@ class Agent:
     def prompt_version(self) -> str:
         return self._prompt_version
 
+    async def warm_up(self) -> dict[str, int] | None:
+        warm = getattr(self._model, "warm_up", None)
+        if warm is None:
+            return None
+        started = time.perf_counter()
+        system = system_prompt(self._today(), self._prompt_version)
+        metrics = await warm(system, self._toolbox.specs)
+        logger.info(
+            "agent_warm_up",
+            extra={"model": self._model.label, "elapsed_ms": _elapsed_ms(started)},
+        )
+        return metrics
+
     async def ask(
         self,
         question: str,
@@ -291,6 +304,7 @@ class Agent:
             ],
             usage=asdict(turn.usage),
             elapsed_ms=_elapsed_ms(started),
+            **({"metrics": turn.metrics} if turn.metrics else {}),
         )
         return turn
 
