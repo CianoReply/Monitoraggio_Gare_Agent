@@ -1,9 +1,9 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string[]]$Models,
     [int]$Limit = 0
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root ".venv\Scripts\python.exe"
 

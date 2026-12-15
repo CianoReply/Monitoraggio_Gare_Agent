@@ -1,10 +1,10 @@
-param(
+﻿param(
     [string]$Model = "qwen3.5:4b",
     [int]$NumCtx = 16384,
     [int]$Port = 8100
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $agent = Join-Path $root ".venv\Scripts\gare-agent.exe"
 
@@ -23,8 +23,8 @@ foreach ($name in $recommended.Keys) {
     }
 }
 
-ollama show $Model *> $null
-if ($LASTEXITCODE -ne 0) {
+$installed = (ollama list) -match ("^" + [regex]::Escape($Model) + "(:latest)?\s")
+if (-not $installed) {
     Write-Host "Scarico il modello $Model…" -ForegroundColor Cyan
     ollama pull $Model
     if ($LASTEXITCODE -ne 0) { throw "Download non riuscito: $Model" }

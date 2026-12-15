@@ -3,6 +3,20 @@
 Guida per far girare backend, agente e frontend su un PC Windows con PowerShell, partendo da un
 computer senza niente installato. Tempo: circa un'ora, quasi tutta di download.
 
+## In un comando
+
+Con i tre repository nella stessa cartella (punto 2), dalla cartella dell'agente:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\avvia-demo.ps1
+```
+
+Lo script installa quello che manca (Python 3.12, Node.js, Ollama), imposta Ollama per la scheda
+video, scarica i modelli, prepara backend, agente e frontend, raccoglie da TED le gare degli ultimi 3
+giorni, apre i tre servizi in tre finestre e il browser sul tab Assistente. Opzioni: `-Model` per un
+altro modello, `-Days` per i giorni da raccogliere, `-SkipIngestion` per non rifare la raccolta. I
+punti seguenti sono gli stessi passi fatti a mano.
+
 ## 1. Programmi
 
 ```powershell
