@@ -168,7 +168,9 @@ ogni passaggio. Il servizio fa tre cose per ridurre l'attesa (AG-018):
 
 Il pannello "Ragionamento dell'agente" mostra per ogni passaggio quanti token il modello ha letto e
 scritto e a che velocità: è il modo più semplice per confrontare modelli e impostazioni. La scelta del
-modello in base al computer è in [docs/MODELLI_LOCALI.md](docs/MODELLI_LOCALI.md).
+modello in base al computer è in [docs/MODELLI_LOCALI.md](docs/MODELLI_LOCALI.md); per avviare il
+servizio con le impostazioni consigliate c'è `scripts\avvia-assistente.ps1`. La guida per far girare
+backend, agente e frontend su un PC nuovo è [docs/DEMO_LOCALE.md](docs/DEMO_LOCALE.md).
 
 ## Sicurezza
 
