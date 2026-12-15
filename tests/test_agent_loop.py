@@ -494,3 +494,127 @@ async def test_notices_come_only_from_this_question_and_known_texts(backend: Fak
     history = [UserMessage("prima"), old, ModelTurn("ok", (), "answer", Usage())]
     result = await _ask(backend, model, history=history, grounding=False)
     assert result.answer == "Posso aiutarti con le gare."
+
+
+def _paged_tenders(total: int, *, fail_page: int | None = None):
+    base = contract_example("/tenders")["items"][0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params.get("page", "1"))
+        size = int(request.url.params.get("page_size", "20"))
+        if page == fail_page:
+            return error(500, "internal_error", "Errore interno.")
+        ids = range((page - 1) * size + 1, min(page * size, total) + 1)
+        items = [base | {"id": i, "publication_number": f"{800000 + i}-2026"} for i in ids]
+        return httpx.Response(
+            200, json={"items": items, "total": total, "page": page, "page_size": size}
+        )
+
+    return handler
+
+
+async def test_answer_gets_a_table_with_every_page() -> None:
+    backend = FakeBackend({"/tenders": _paged_tenders(45)})
+    sink = MemorySink()
+    model = ScriptedModel(
+        [call(("search_tenders", {"min_value": 250000})), answer("Ci sono 45 gare.")]
+    )
+    result = await _ask(backend, model, tracer=Tracer(sink))
+    assert result.outcome == "answer"
+    assert result.answer == "Ci sono 45 gare."
+    [table] = result.tables
+    assert table.total == 45
+    assert [r.id for r in table.rows] == list(range(1, 46))
+    pages = [r.url.params.get("page") for r in backend.requests]
+    assert pages == ["1", "2", "3"]
+    assert all(r.url.params.get("min_value") == "250000.0" for r in backend.requests)
+    assert result.tool_names == ["search_tenders"]
+    assert len(model.requests) == 2
+    events = [e for e in sink.events if e["event"] in ("table_page", "result_tables")]
+    assert [(e["event"], e.get("page")) for e in events] == [
+        ("table_page", 2),
+        ("table_page", 3),
+        ("result_tables", None),
+    ]
+    assert events[-1]["tables"] == [
+        {"call_id": "t0_search_tenders", "tool": "search_tenders", "total": 45, "rows": 45}
+    ]
+
+
+async def test_table_stops_at_the_row_cap() -> None:
+    backend = FakeBackend({"/tenders": _paged_tenders(250)})
+    model = ScriptedModel([call(("search_tenders", {})), answer("Ci sono 250 gare.")])
+    result = await _ask(backend, model)
+    [table] = result.tables
+    assert len(table.rows) == 100 and table.total == 250 and not table.complete
+    assert len(backend.requests) == 5
+
+
+async def test_a_failing_page_keeps_the_rows_already_read() -> None:
+    backend = FakeBackend({"/tenders": _paged_tenders(45, fail_page=2)})
+    sink = MemorySink()
+    model = ScriptedModel([call(("search_tenders", {})), answer("Ci sono 45 gare.")])
+    result = await _ask(backend, model, tracer=Tracer(sink))
+    assert result.outcome == "answer"
+    [table] = result.tables
+    assert len(table.rows) == 20 and table.total == 45
+    [page] = [e for e in sink.events if e["event"] == "table_page"]
+    assert page["is_error"] is True and page["rows"] == 0
+
+
+async def test_slow_pages_count_against_the_time_limit() -> None:
+    backend = FakeBackend({"/tenders": _paged_tenders(45)})
+    model = ScriptedModel([call(("search_tenders", {})), answer("Ci sono 45 gare.")])
+    async with connect(build_server(backend.client())) as toolbox:
+        original = toolbox.call
+        count = 0
+
+        async def call_with_delay(call_id, name, arguments):
+            nonlocal count
+            count += 1
+            if count > 1:
+                await asyncio.sleep(1)
+            return await original(call_id, name, arguments)
+
+        toolbox.call = call_with_delay
+        agent = Agent(model, toolbox, limits=Limits(timeout_seconds=0.5), today=lambda: TODAY)
+        result = await agent.ask("Che gare ci sono?")
+    assert result.outcome == "timeout"
+    assert result.tables == []
+
+
+async def test_no_table_without_list_tools(backend: FakeBackend) -> None:
+    model = ScriptedModel([call(("get_tender", {"tender_id": 102})), answer("Gara 102.")])
+    result = await _ask(backend, model)
+    assert result.tables == []
+
+
+async def test_no_table_when_the_answer_is_not_shown() -> None:
+    backend = FakeBackend({"/tenders": _paged_tenders(3)})
+    model = ScriptedModel(
+        [call(("search_tenders", {})), answer("Gara 999999-2026."), answer("Gara 999998-2026.")]
+    )
+    result = await _ask(backend, model)
+    assert result.outcome == "ungrounded"
+    assert result.tables == []
+
+
+async def test_list_results_tell_the_model_about_the_table() -> None:
+    from gare_agent.agent.tables import NOTE_KEY, TABLE_NOTE
+
+    backend = FakeBackend({"/tenders": _paged_tenders(3)})
+    model = ScriptedModel([call(("search_tenders", {})), answer("Ci sono 3 gare.")])
+    result = await _ask(backend, model)
+    seen = model.requests[1].history[-1]
+    assert isinstance(seen, ToolResults)
+    assert json.loads(seen.results[0].content)[NOTE_KEY] == TABLE_NOTE
+    assert [r.id for r in result.tables[0].rows] == [1, 2, 3]
+
+
+async def test_detail_results_have_no_table_note(backend: FakeBackend) -> None:
+    from gare_agent.agent.tables import NOTE_KEY
+
+    model = ScriptedModel([call(("get_tender", {"tender_id": 102})), answer("Gara 102.")])
+    await _ask(backend, model)
+    seen = model.requests[1].history[-1]
+    assert NOTE_KEY not in seen.results[0].content

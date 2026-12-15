@@ -62,6 +62,8 @@ _STEP_FIELDS: dict[str, tuple[str, ...]] = {
     "feedback": ("round",),
     "nudge_confirmed": ("round",),
     "user_notice": ("notices",),
+    "table_page": ("round", "call_id", "page", "rows", "is_error", "elapsed_ms"),
+    "result_tables": ("round", "tables"),
     "run_finished": ("outcome", "elapsed_ms"),
     "run_cancelled": ("elapsed_ms",),
 }
@@ -232,7 +234,14 @@ class AgentService:
                     await task
         if result.outcome == "answer":
             self._save(conversation_id, result.history)
-        yield _sse("answer", {"text": result.answer, "outcome": result.outcome})
+        yield _sse(
+            "answer",
+            {
+                "text": result.answer,
+                "outcome": result.outcome,
+                "tables": [t.as_dict() for t in result.tables],
+            },
+        )
         yield _sse("done", summary(result))
 
     async def warm(self) -> None:

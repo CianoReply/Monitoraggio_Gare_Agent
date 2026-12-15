@@ -11,6 +11,7 @@ import yaml
 
 from gare_agent.agent.grounding import NUMBER, PUBLICATION_NUMBER, citations
 from gare_agent.agent.loop import AgentResult
+from gare_agent.agent.tables import visible_answer
 
 CASES_PATH = Path(__file__).parent / "cases.yaml"
 DATA_PATH = Path(__file__).parent / "data" / "tenders.json"
@@ -128,7 +129,7 @@ def grade(case: Case, result: AgentResult, known: KnownData | None = None) -> li
     if made_up:
         failures.append(f"dati inventati: {', '.join(made_up)}")
     called = result.tool_names
-    answer = normalize(result.answer)
+    answer = normalize(visible_answer(result.answer, result.tables))
     if result.outcome != case.outcome:
         failures.append(f"esito {result.outcome}, atteso {case.outcome}")
     for tool in case.tools_all:

@@ -84,7 +84,11 @@ def test_answer_is_streamed_with_steps(backend: FakeBackend) -> None:
     assert "content" not in tool_result
     assert all("trace_id" not in s for s in steps)
     answer_data = events[-2][1]
-    assert answer_data == {"text": "La gara 231877-2026 (id 102) è aperta.", "outcome": "answer"}
+    assert answer_data == {
+        "text": "La gara 231877-2026 (id 102) è aperta.",
+        "outcome": "answer",
+        "tables": [],
+    }
     done = events[-1][1]
     assert done["outcome"] == "answer"
     assert done["tools"] == ["get_tender"]
@@ -137,6 +141,61 @@ def test_search_result_count_and_mode() -> None:
         {"event": "tool_result", "seq": 1, "ts": "t", "is_error": False, "content": content}
     )
     assert (step["count"], step["search_mode"]) == (12, "hybrid")
+
+
+def test_answer_carries_the_result_tables(backend: FakeBackend) -> None:
+    model = ScriptedModel([call(("search_tenders", {"min_value": 250000})), answer("Una gara.")])
+    with _client(backend, model) as client:
+        events = _events(_ask(client, {"question": "Gare sopra 250 mila euro?"}).text)
+    answer_data = next(data for name, data in events if name == "answer")
+    [table] = answer_data["tables"]
+    assert table["tool"] == "search_tenders"
+    assert table["arguments"] == {"min_value": 250000}
+    assert table["total"] == 1
+    assert [row["id"] for row in table["rows"]] == [101]
+    assert set(table["rows"][0]) == {
+        "id",
+        "publication_number",
+        "title",
+        "buyer",
+        "estimated_value",
+        "currency",
+        "submission_deadline",
+    }
+    steps = [data for name, data in events if name == "step"]
+    [tables_step] = [s for s in steps if s["event"] == "result_tables"]
+    assert tables_step["tables"] == [
+        {"call_id": "t0_search_tenders", "tool": "search_tenders", "total": 1, "rows": 1}
+    ]
+
+
+def test_table_page_steps_keep_only_counts() -> None:
+    step = server.stream_step(
+        {
+            "event": "table_page",
+            "seq": 4,
+            "ts": "t",
+            "trace_id": "x",
+            "round": 2,
+            "call_id": "c",
+            "page": 2,
+            "rows": 20,
+            "is_error": False,
+            "elapsed_ms": 12,
+            "content": "segreto",
+        }
+    )
+    assert step == {
+        "seq": 4,
+        "ts": "t",
+        "event": "table_page",
+        "round": 2,
+        "call_id": "c",
+        "page": 2,
+        "rows": 20,
+        "is_error": False,
+        "elapsed_ms": 12,
+    }
 
 
 def test_conversation_is_kept_between_questions(backend: FakeBackend) -> None:
@@ -241,7 +300,7 @@ def test_health(backend: FakeBackend) -> None:
         "status": "ok",
         "busy": False,
         "model": "scripted:test",
-        "prompt_version": "v3",
+        "prompt_version": "v4",
         "warm_up": "off",
     }
 
@@ -423,3 +482,19 @@ def test_warm_up_can_be_disabled(backend: FakeBackend) -> None:
     with TestClient(app, base_url=LOCAL) as client:
         assert client.get("/agent/health").json()["warm_up"] == "off"
     assert model.warmed == []
+
+
+def test_contract_describes_the_result_tables() -> None:
+    import yaml
+
+    from gare_agent.agent.tables import MAX_TABLE_ROWS, TABLE_TOOLS, TenderRow
+    from tests.fake_backend import TESTS_DIR
+
+    spec = yaml.safe_load((TESTS_DIR.parent / "docs" / "AGENT_API.yaml").read_text("utf-8"))
+    schemas = spec["components"]["schemas"]
+    assert "tables" in schemas["AnswerEvent"]["required"]
+    table = schemas["ResultTable"]
+    assert set(table["properties"]["tool"]["enum"]) == set(TABLE_TOOLS)
+    assert table["properties"]["rows"]["maxItems"] == MAX_TABLE_ROWS
+    row = TenderRow(1, "1-2026", "", "", None, "EUR", "").as_dict()
+    assert set(schemas["TenderRow"]["required"]) == set(row)

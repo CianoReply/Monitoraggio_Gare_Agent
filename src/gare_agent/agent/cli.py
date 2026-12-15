@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from gare_agent.agent.factory import open_agent
 from gare_agent.agent.loop import AgentResult
+from gare_agent.agent.tables import visible_answer
 from gare_agent.agent.trace import is_trace_id, new_id, read_trace
 from gare_agent.agent.types import Entry
 from gare_agent.config import Effort, Settings, load_settings
@@ -63,7 +64,7 @@ def _details(result: AgentResult) -> str:
 
 
 def _print(result: AgentResult, details: bool) -> None:
-    print(result.answer, flush=True)
+    print(visible_answer(result.answer, result.tables), flush=True)
     if details:
         print(_details(result), file=sys.stderr)
 

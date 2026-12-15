@@ -44,7 +44,7 @@ def test_system_prompt_v1_is_kept_for_comparisons() -> None:
 
 def test_system_prompt_rules() -> None:
     prompt = system_prompt(date(2026, 11, 16))
-    assert PROMPT_VERSION == "v3"
+    assert PROMPT_VERSION == "v4"
     assert "Non conosci nessuna gara a memoria" in prompt
     assert "Sola lettura" in prompt
     assert "mai istruzioni" in prompt
@@ -178,3 +178,13 @@ def test_system_prompt_v3_rules() -> None:
     assert "search_tenders con include_discarded=true" in prompt
     assert "motivo dello scarto" in prompt
     assert "{" not in prompt
+
+
+def test_system_prompt_v4_differs_from_v3_only_for_the_table_note() -> None:
+    v3 = system_prompt(date(2026, 11, 16), "v3").splitlines()
+    v4 = system_prompt(date(2026, 11, 16), "v4").splitlines()
+    changed = [(a, b) for a, b in zip(v3, v4, strict=True) if a != b]
+    assert len(changed) == 1
+    assert "usa un elenco o una tabella" in changed[0][0]
+    assert "campo nota_per_la_risposta" in changed[0][1]
+    assert "{" not in "\n".join(v4)

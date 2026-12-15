@@ -169,6 +169,8 @@ components:
             - feedback
             - nudge_confirmed
             - user_notice
+            - table_page
+            - result_tables
             - run_finished
             - run_cancelled
         round:
@@ -247,6 +249,27 @@ components:
         message:
           type: string
           description: Solo in model_error
+        page:
+          type: integer
+          description: Solo in table_page, pagina letta per completare la tabella
+        rows:
+          type: integer
+          description: Solo in table_page, gare lette in quella pagina
+        tables:
+          type: array
+          description: Solo in result_tables, una voce per tabella mostrata
+          items:
+            type: object
+            required: [call_id, tool, total, rows]
+            properties:
+              call_id:
+                type: string
+              tool:
+                type: string
+              total:
+                type: integer
+              rows:
+                type: integer
     DeltaEvent:
       type: object
       required: [text]
@@ -256,11 +279,20 @@ components:
           description: Pezzo di testo da aggiungere alla bozza del passaggio in corso
     AnswerEvent:
       type: object
-      required: [text, outcome]
+      required: [text, outcome, tables]
       properties:
         text:
           type: string
           description: Risposta in markdown semplice (paragrafi, elenchi, tabelle, grassetto)
+        tables:
+          type: array
+          description: |
+            Tabelle costruite dal codice con i risultati dell'ultimo passaggio in cui l'agente ha
+            consultato elenchi di gare (search_tenders, list_section, list_deadlines), da mostrare
+            sotto la risposta. Per search_tenders il servizio legge anche le pagine successive,
+            fino a 100 gare. Vuota se la risposta non usa elenchi o se l'esito non è answer.
+          items:
+            $ref: "#/components/schemas/ResultTable"
         outcome:
           type: string
           enum:
@@ -273,6 +305,43 @@ components:
             - model_error
             - invalid_question
             - ungrounded
+    ResultTable:
+      type: object
+      required: [tool, arguments, total, rows]
+      properties:
+        tool:
+          type: string
+          enum: [search_tenders, list_section, list_deadlines]
+        arguments:
+          type: object
+          description: Argomenti usati dall'agente, per descrivere la ricerca
+        total:
+          type: integer
+          description: Gare trovate in tutto; se è maggiore delle righe la tabella è parziale
+        rows:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/TenderRow"
+    TenderRow:
+      type: object
+      required: [id, publication_number, title, buyer, estimated_value, currency, submission_deadline]
+      properties:
+        id:
+          type: integer
+        publication_number:
+          type: string
+        title:
+          type: string
+        buyer:
+          type: string
+        estimated_value:
+          type: [number, "null"]
+        currency:
+          type: string
+        submission_deadline:
+          type: string
+          description: Ora italiana; vuota se assente
     DoneEvent:
       type: object
       required: [trace_id, conversation_id, outcome, model, prompt_version, elapsed_ms]

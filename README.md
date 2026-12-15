@@ -23,6 +23,7 @@ modelli e prompt.
 | 3b | Tracce di ogni azione, controllo delle fonti, prompt v2 | fatta |
 | 3c | Ricerca per significato, prompt v3, modello locale Qwen3.5-9B | fatta |
 | 3d | Servizio HTTP locale con passi in tempo reale, tab Assistente nel frontend | fatta |
+| 3e | Tabelle delle gare costruite dal codice, prompt v4 | fatta |
 | 4 | Login con account aziendale, servizio esposto in rete | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
@@ -56,7 +57,8 @@ strumenti che il modello chiede e ripete finché il modello risponde.
 | Ciclo con i limiti | `src/gare_agent/agent/loop.py` |
 | Controllo delle fonti | `src/gare_agent/agent/grounding.py` |
 | Tracce | `src/gare_agent/agent/trace.py` |
-| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v3.md` (`v1` e `v2` restano per i confronti) |
+| Prompt di sistema, versionato | `src/gare_agent/agent/prompts/system_v4.md` (`v1`, `v2` e `v3` restano per i confronti) |
+| Tabelle delle gare sotto la risposta | `src/gare_agent/agent/tables.py` |
 | Adattatore Claude (SDK ufficiale `anthropic`) | `src/gare_agent/agent/anthropic_model.py` |
 | Adattatore modello locale (Ollama) | `src/gare_agent/agent/ollama_model.py` |
 | Modello finto per i test | `src/gare_agent/agent/scripted_model.py` |
@@ -97,6 +99,7 @@ giornalieri `traces/traces-AAAA-MM-GG.jsonl` che si scrivono solo in aggiunta.
 | `grounding_check` / `feedback` | dati citati, dati non trovati, messaggio di controllo inviato al modello |
 | `guard` | controllo scattato: strumento sconosciuto, troppe chiamate, limiti, rifiuto, dati non trovati |
 | `model_error` | errore del modello |
+| `table_page` / `result_tables` | pagine successive lette per la tabella, tabelle mostrate con il numero di gare |
 | `run_finished` | esito, risposta, strumenti, controlli scattati, token, costo stimato, durata |
 
 Ogni chiamata a uno strumento ha sempre un `tool_call` e un `tool_result` con lo stesso
@@ -149,7 +152,7 @@ $env:GARE_OLLAMA_THINK = "false"; .venv\Scripts\gare-agent.exe serve --model oll
 
 Ascolta solo su `http://127.0.0.1:8100` (porta diversa con `--port` o `GARE_SERVE_PORT`).
 `POST /agent/ask` risponde con uno stream di eventi: i passi della traccia in tempo reale, la bozza
-della risposta mentre il modello la scrive, poi la risposta controllata e il riepilogo. Il contratto è
+della risposta mentre il modello la scrive, poi la risposta controllata con le tabelle delle gare (AG-019) e il riepilogo. Il contratto è
 in [docs/AGENT_API.yaml](docs/AGENT_API.yaml). Fino al login aziendale (Fase 4) il servizio non va
 esposto in rete.
 
@@ -262,7 +265,7 @@ simulato imita la ricerca per significato con un elenco fisso di concetti per og
 
 La correzione è automatica, senza un altro modello giudice: controlla gli strumenti chiamati, i testi
 che la risposta deve contenere (per esempio il numero di pubblicazione giusto) e quelli che non deve
-contenere. In più ogni numero di pubblicazione, id o CPV che non esiste nelle 10 gare (né nella
+contenere, cercandoli nella risposta e nelle tabelle mostrate sotto (AG-019). In più ogni numero di pubblicazione, id o CPV che non esiste nelle 10 gare (né nella
 domanda) boccia il caso come **dato inventato**. Questo controllo usa il dataset, non i risultati
 degli strumenti: è indipendente dal controllo delle fonti dell'agente.
 
@@ -271,7 +274,7 @@ degli strumenti: è indipendente dal controllo delle fonti dell'agente.
 ```
 
 Opzioni: `--case <id>` e `--category <nome>` per scegliere i casi, `--limit N` per misurare il costo
-su pochi casi, `--repeat N` per ripetere ogni caso, `--prompt v1` o `--prompt v3` per un'altra
+su pochi casi, `--repeat N` per ripetere ogni caso, `--prompt v3` (o `v1`, `v2`) per un'altra
 versione del prompt, `--no-grounding` per misurare l'agente senza il controllo delle fonti. Il risultato è una
 tabella con i casi superati, le risposte con dati inventati, quelle bloccate dal controllo delle
 fonti, i casi per categoria, i token, il costo stimato e il tempo medio. Il dettaglio di ogni risposta

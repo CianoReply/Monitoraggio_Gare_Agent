@@ -15,6 +15,7 @@ from evals.backend import EvalBackend
 from evals.grading import Case, grade, invented, known_data, load_cases
 from gare_agent.agent.factory import build_model, open_agent
 from gare_agent.agent.prompt import PROMPT_VERSION
+from gare_agent.agent.tables import visible_answer
 from gare_agent.agent.trace import JsonlSink, NullSink, Tracer
 from gare_agent.agent.types import ModelAdapter
 from gare_agent.config import Effort, Settings, load_settings
@@ -122,7 +123,7 @@ async def run_case(
         cache_read_tokens=result.usage.cache_read_tokens,
         cost_usd=result.cost_usd,
         elapsed_ms=result.elapsed_ms,
-        answer=result.answer,
+        answer=visible_answer(result.answer, result.tables),
         invented=invented(result.answer, case.question, known_data()),
         guards=result.guards,
         trace_id=result.trace_id,

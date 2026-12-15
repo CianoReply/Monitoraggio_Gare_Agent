@@ -5,13 +5,22 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal
 
 from gare_agent.agent.grounding import NO_TOOLS_FEEDBACK, check_answer
 from gare_agent.agent.pricing import estimate_cost_usd
 from gare_agent.agent.prompt import PROMPT_VERSION, system_prompt
+from gare_agent.agent.tables import (
+    MAX_TABLE_ROWS,
+    PAGED_TOOL,
+    TABLE_TOOLS,
+    ResultTable,
+    last_tables,
+    parse_rows,
+    with_table_note,
+)
 from gare_agent.agent.toolbox import Toolbox
 from gare_agent.agent.trace import NullSink, Trace, Tracer, TraceSink, digest
 from gare_agent.agent.types import (
@@ -105,6 +114,7 @@ class AgentResult:
     rounds: int = 0
     elapsed_ms: int = 0
     history: list[Entry] = field(default_factory=list)
+    tables: list[ResultTable] = field(default_factory=list)
 
     @property
     def cost_usd(self) -> float | None:
@@ -256,6 +266,8 @@ class Agent:
                     text = nudged_text
                     trace.emit("nudge_confirmed", round=round_index, answer=text)
                 result.answer = _with_notices(text or MSG_EMPTY_ANSWER, entries[start:], trace)
+                if result.tool_calls:
+                    result.tables = await self._tables(entries[start:], trace, round_index)
                 result.history = entries
                 return
             if result.outcome == "ungrounded" or self._over_budget(result, trace, round_index):
@@ -344,6 +356,49 @@ class Agent:
             return NO_TOOLS_FEEDBACK
         return None
 
+    async def _tables(
+        self, entries: Sequence[Entry], trace: Trace, round_index: int
+    ) -> list[ResultTable]:
+        tables = last_tables(entries)
+        for table in tables:
+            if table.tool == PAGED_TOOL:
+                await self._more_pages(table, trace, round_index)
+            del table.rows[MAX_TABLE_ROWS:]
+        if tables:
+            trace.emit(
+                "result_tables",
+                round=round_index,
+                tables=[
+                    {"call_id": t.call_id, "tool": t.tool, "total": t.total, "rows": len(t.rows)}
+                    for t in tables
+                ],
+            )
+        return tables
+
+    async def _more_pages(self, table: ResultTable, trace: Trace, round_index: int) -> None:
+        wanted = min(table.total, MAX_TABLE_ROWS)
+        page = table.page + 1
+        while len(table.rows) < wanted and page <= table.pages:
+            started = time.perf_counter()
+            tool_result = await self._toolbox.call(
+                f"{table.call_id}-p{page}", PAGED_TOOL, table.arguments | {"page": page}
+            )
+            parsed = None if tool_result.is_error else parse_rows(tool_result.content)
+            trace.emit(
+                "table_page",
+                round=round_index,
+                call_id=table.call_id,
+                page=page,
+                rows=len(parsed[0]) if parsed else 0,
+                is_error=parsed is None,
+                elapsed_ms=_elapsed_ms(started),
+            )
+            if not parsed or not parsed[0]:
+                return
+            known = {row.id for row in table.rows}
+            table.rows.extend(row for row in parsed[0] if row.id not in known)
+            page += 1
+
     def _over_budget(self, result: AgentResult, trace: Trace, round_index: int) -> bool:
         if result.usage.total <= self._limits.max_total_tokens:
             return False
@@ -393,6 +448,8 @@ class Agent:
             executed = False
         else:
             tool_result = await self._toolbox.call(call.id, call.name, call.arguments)
+            if call.name in TABLE_TOOLS and not tool_result.is_error:
+                tool_result = replace(tool_result, content=with_table_note(tool_result.content))
             executed = True
         elapsed_ms = _elapsed_ms(started)
         self._trace_result(trace, round_index, tool_result, elapsed_ms, executed=executed)
