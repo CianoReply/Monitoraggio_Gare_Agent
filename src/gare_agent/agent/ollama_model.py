@@ -105,6 +105,7 @@ def turn_from_response(body: Any, round_index: int) -> ModelTurn:
             input_tokens=int(body.get("prompt_eval_count") or 0),
             output_tokens=int(body.get("eval_count") or 0),
         ),
+        thinking=str(message.get("thinking") or "").strip(),
     )
 
 

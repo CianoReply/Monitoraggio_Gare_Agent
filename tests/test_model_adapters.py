@@ -110,6 +110,21 @@ def test_anthropic_response_is_converted() -> None:
     assert (turn.usage.input_tokens, turn.usage.output_tokens) == (100, 20)
     assert (turn.usage.cache_read_tokens, turn.usage.cache_write_tokens) == (50, 10)
     assert turn.raw == message.content
+    assert turn.thinking == ""
+
+
+def test_anthropic_thinking_summary_is_kept() -> None:
+    message = _message(
+        [
+            SimpleNamespace(type="thinking", thinking="Serve cercare per periodo."),
+            SimpleNamespace(type="text", text="Cerco."),
+            SimpleNamespace(type="thinking", thinking="Ora leggo la gara."),
+        ],
+        "end_turn",
+    )
+    turn = anthropic_model.turn_from_message(message)
+    assert turn.thinking == "Serve cercare per periodo.\n\nOra leggo la gara."
+    assert turn.text == "Cerco."
 
 
 @pytest.mark.parametrize(
@@ -135,7 +150,7 @@ async def test_anthropic_request_parameters() -> None:
     assert turn.text == "Ciao"
     assert kwargs["model"] == "claude-opus-5-5"
     assert kwargs["system"] == "sistema"
-    assert kwargs["thinking"] == {"type": "adaptive"}
+    assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert kwargs["output_config"] == {"effort": "high"}
     assert kwargs["tool_choice"] == {"type": "auto"}
     assert kwargs["cache_control"] == {"type": "ephemeral"}
@@ -267,6 +282,16 @@ async def test_ollama_answer_and_truncation() -> None:
     second = await model.complete("s", HISTORY, [SPEC])
     assert (first.text, first.stop) == ("Ecco le gare.", "answer")
     assert second.stop == "max_tokens"
+    assert first.thinking == ""
+
+
+async def test_ollama_thinking_is_kept() -> None:
+    body = {"message": {"content": "Ecco.", "thinking": " Devo cercare. "}, "done_reason": "stop"}
+    model = _ollama(lambda r: httpx.Response(200, json=body))
+    turn = await model.complete("s", HISTORY, [SPEC])
+    await model.aclose()
+    assert turn.thinking == "Devo cercare."
+    assert turn.text == "Ecco."
 
 
 @pytest.mark.parametrize(

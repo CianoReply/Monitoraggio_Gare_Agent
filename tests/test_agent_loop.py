@@ -264,6 +264,64 @@ async def test_every_step_is_traced_in_order(backend: FakeBackend) -> None:
     assert finished["tools"] == ["get_tender", "get_overview"]
 
 
+async def test_model_thinking_is_traced_before_the_response(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    turn = ModelTurn(
+        text="Posso aiutarti con le gare.",
+        tool_calls=(),
+        stop="answer",
+        usage=Usage(1, 1),
+        thinking="La domanda è generica.",
+    )
+    await _ask(backend, ScriptedModel([turn]), grounding=False, tracer=Tracer(sink))
+    names = [e["event"] for e in sink.events]
+    assert names[:4] == ["run_started", "model_request", "model_thinking", "model_response"]
+    assert sink.events[2]["thinking"] == "La domanda è generica."
+
+
+async def test_no_thinking_event_without_thinking(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    await _ask(backend, ScriptedModel([answer("Ciao.")]), grounding=False, tracer=Tracer(sink))
+    assert "model_thinking" not in [e["event"] for e in sink.events]
+
+
+async def test_cancelled_run_is_traced(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    started = asyncio.Event()
+
+    class SlowModel(ScriptedModel):
+        async def complete(self, system, history, tools):
+            started.set()
+            await asyncio.sleep(60)
+            raise AssertionError("non doveva arrivare qui")
+
+    async with connect(build_server(backend.client())) as toolbox:
+        agent = Agent(SlowModel([]), toolbox, today=lambda: TODAY, tracer=Tracer(sink))
+        task = asyncio.create_task(agent.ask("Che gare ci sono?"))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert sink.events[-1]["event"] == "run_cancelled"
+
+
+async def test_listener_receives_the_live_events(backend: FakeBackend) -> None:
+    sink = MemorySink()
+    listener = MemorySink()
+    async with connect(build_server(backend.client())) as toolbox:
+        agent = Agent(
+            ScriptedModel([answer("Ciao.")]),
+            toolbox,
+            today=lambda: TODAY,
+            tracer=Tracer(sink, content="redacted"),
+            grounding=False,
+        )
+        await agent.ask("Ciao", listener=listener)
+    assert [e["event"] for e in listener.events] == [e["event"] for e in sink.events]
+    assert listener.events[0]["question"] == "Ciao"
+    assert sink.events[0]["question"] != "Ciao"
+
+
 async def test_chat_turns_share_the_conversation_id(backend: FakeBackend) -> None:
     sink = MemorySink()
     async with connect(build_server(backend.client())) as toolbox:

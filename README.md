@@ -8,11 +8,12 @@ appaltante italiano raccolte ogni giorno da TED, con punteggio di pertinenza da 
 
 ## Stato
 
-**Fase 3c – Ricerca per significato.** Il repository contiene il server MCP `radar-gare` con
+**Fase 3d – Tab Assistente.** Il repository contiene il server MCP `radar-gare` con
 5 strumenti sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un
 modello locale con Ollama), la traccia completa di ogni domanda, il controllo delle fonti prima di
-mostrare una risposta, la ricerca per parole e per significato, la riga di comando `gare-agent` e i
-test di regressione per confrontare modelli e prompt.
+mostrare una risposta, la ricerca per parole e per significato, la riga di comando `gare-agent`, il
+servizio HTTP locale per il tab "Assistente" del frontend e i test di regressione per confrontare
+modelli e prompt.
 
 | Fase | Contenuto | Stato |
 |---|---|---|
@@ -21,7 +22,8 @@ test di regressione per confrontare modelli e prompt.
 | 3 | Ciclo dell'agente con modello sostituibile e test di regressione | fatta |
 | 3b | Tracce di ogni azione, controllo delle fonti, prompt v2 | fatta |
 | 3c | Ricerca per significato, prompt v3, modello locale Qwen3.5-9B | fatta |
-| 4 | Login con account aziendale, collegamento HTTP, tab nel frontend | da fare |
+| 3d | Servizio HTTP locale con passi in tempo reale, tab Assistente nel frontend | fatta |
+| 4 | Login con account aziendale, servizio esposto in rete | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
 
@@ -137,6 +139,19 @@ $env:GARE_OLLAMA_THINK = "false"; .venv\Scripts\gare-agent.exe ask "Cosa è usci
 `--details` mostra modello, versione del prompt, strumenti usati, token, costo stimato, durata e
 identificativo di traccia.
 
+### Servizio per il frontend
+
+Il tab "Assistente" del frontend parla con l'agente attraverso un servizio HTTP locale (AG-017):
+
+```powershell
+$env:GARE_OLLAMA_THINK = "false"; .venv\Scripts\gare-agent.exe serve --model ollama:hf.co/unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL
+```
+
+Ascolta solo su `http://127.0.0.1:8100` (porta diversa con `--port` o `GARE_SERVE_PORT`).
+`POST /agent/ask` risponde con uno stream di eventi: i passi della traccia in tempo reale, poi la
+risposta e il riepilogo. Il contratto è in [docs/AGENT_API.yaml](docs/AGENT_API.yaml). Fino al login
+aziendale (Fase 4) il servizio non va esposto in rete.
+
 ## Sicurezza
 
 - **Sola lettura nel codice:** il client del backend ha solo metodi di lettura e un controllo che
@@ -161,6 +176,9 @@ identificativo di traccia.
 - **Controllo delle fonti nel codice:** nessuna risposta con numeri di gara, id o CPV che non vengono
   dai dati arriva all'utente.
 - **Traccia di ogni azione** del modello e degli strumenti, con conservazione limitata.
+- **Servizio HTTP solo locale:** `gare-agent serve` ascolta su 127.0.0.1, rifiuta header Host e
+  origini non locali, accetta solo JSON piccoli e una domanda alla volta, e non invia il contenuto
+  dei risultati degli strumenti al browser.
 
 ## Requisiti
 
@@ -270,7 +288,7 @@ src/gare_agent/
   mcp_server.py      server MCP che espone gli strumenti
   logging_setup.py   log JSON su stderr
   agent/             ciclo dell'agente, controllo delle fonti, tracce, adattatori dei modelli,
-                     prompt, riga di comando
+                     prompt, riga di comando, servizio HTTP per il frontend
 evals/
   cases.yaml         casi di regressione
   data/              gare fittizie dei casi
@@ -282,4 +300,5 @@ tests/
   fixtures/          risposte d'esempio delle API /api
 docs/
   DECISIONS.md       decisioni di progetto e punti aperti
+  AGENT_API.yaml     contratto del servizio HTTP per il frontend
 ```

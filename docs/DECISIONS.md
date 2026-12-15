@@ -114,6 +114,12 @@ Formato: contesto, decisione, motivazione, conseguenze. Numerazione progressiva,
 - **Motivazione:** la ricerca ibrida trova sia le parole esatte (numeri, nomi degli enti) sia i concetti ("sicurezza informatica" trova il SOC). Lasciare la scelta al modello aggiungerebbe un errore possibile, soprattutto con i modelli piccoli. Il ripiego evita che un guasto del servizio di embedding blocchi la ricerca.
 - **Conseguenze:** i test di regressione imitano la ricerca per significato con un elenco fisso di concetti per ogni gara. Misurano come l'agente usa la ricerca, non la qualità del modello di embedding, che il backend verifica a parte con gare reali.
 
+## AG-017 – Servizio HTTP locale con i passi in tempo reale
+- **Contesto:** il frontend ha un tab "Assistente" con una chat e un pannello che mostra il processo dell'agente mentre risponde. Con il modello locale una risposta richiede circa un minuto.
+- **Decisione:** `gare-agent serve` avvia un servizio HTTP (Starlette, uvicorn, sse-starlette) con `POST /agent/ask`, che risponde con uno stream di eventi, e `GET /agent/health`. Il contratto è in `docs/AGENT_API.yaml`. I passi inviati sono gli stessi eventi della traccia (AG-014), ridotti ai campi utili al pannello e senza il contenuto dei risultati. Quando il modello fornisce il proprio ragionamento (Ollama con il ragionamento acceso, riassunto del ragionamento con Claude) arriva come evento `model_thinking`, registrato anche nella traccia. Finché non c'è il login (P1) il servizio ascolta solo su 127.0.0.1, accetta solo l'header Host locale e pagine locali come origine, solo JSON fino a 16 KB, una domanda alla volta, conversazioni in memoria per un'ora (al massimo 50). Se il browser chiude la connessione la domanda si interrompe (evento `run_cancelled`).
+- **Motivazione:** il pannello mostra la stessa fonte di verità delle tracce, quindi quello che vede l'utente è quello che resta registrato. Le protezioni locali impediscono a una pagina web qualsiasi di usare l'agente dal browser di chi lo ha avviato (DNS rebinding, richieste da altri siti), cosa che con Claude avrebbe anche un costo.
+- **Conseguenze:** Starlette, uvicorn e sse-starlette diventano dipendenze dirette, alle versioni già installate con `mcp`. Per esporre il servizio in rete servono il login aziendale, HTTPS e conversazioni legate all'utente (Fase 4).
+
 ## Punti aperti
 
 | # | Punto | Chi decide |

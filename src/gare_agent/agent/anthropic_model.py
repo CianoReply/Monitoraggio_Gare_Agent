@@ -92,10 +92,13 @@ def messages_param(history: Sequence[Entry]) -> list[dict[str, Any]]:
 
 def turn_from_message(message: Any) -> ModelTurn:
     texts: list[str] = []
+    thoughts: list[str] = []
     calls: list[ToolCall] = []
     for block in message.content:
         if block.type == "text":
             texts.append(block.text)
+        elif block.type == "thinking":
+            thoughts.append(getattr(block, "thinking", "") or "")
         elif block.type == "tool_use":
             arguments = block.input if isinstance(block.input, dict) else {}
             calls.append(ToolCall(id=block.id, name=block.name, arguments=arguments))
@@ -114,6 +117,7 @@ def turn_from_message(message: Any) -> ModelTurn:
             cache_write_tokens=usage.cache_creation_input_tokens or 0,
         ),
         raw=list(message.content),
+        thinking="\n\n".join(t for t in thoughts if t).strip(),
     )
 
 
@@ -155,7 +159,7 @@ class AnthropicModel:
                 messages=messages_param(history),
                 tools=tools_param(tools),
                 tool_choice={"type": "auto"},
-                thinking={"type": "adaptive"},
+                thinking={"type": "adaptive", "display": "summarized"},
                 output_config={"effort": self._effort},
                 cache_control={"type": "ephemeral"},
                 **extra,

@@ -1,0 +1,286 @@
+openapi: 3.1.0
+info:
+  title: Assistente Radar Gare IT
+  version: 1.0.0
+  description: |
+    Servizio HTTP locale dell'agente in sola lettura, usato dal tab "Assistente" del frontend.
+    Si avvia con `gare-agent serve` e ascolta solo su 127.0.0.1 (porta predefinita 8100,
+    `GARE_SERVE_PORT`). Finché non c'è il login aziendale (P1) non va esposto in rete.
+
+    Protezioni:
+    - accetta solo l'header Host `localhost` o `127.0.0.1` (difesa dal DNS rebinding);
+    - se la richiesta ha un header Origin, deve essere una pagina locale (`localhost` o `127.0.0.1`);
+    - nessuna intestazione CORS: il frontend passa dal proxy di Vite;
+    - `POST /agent/ask` accetta solo `application/json`, al massimo 16 KB;
+    - una domanda alla volta: se l'agente è già occupato lo stream contiene solo un evento `error`
+      con `code: busy`;
+    - se il client chiude la connessione la domanda viene interrotta (evento di traccia
+      `run_cancelled`).
+servers:
+  - url: http://127.0.0.1:8100
+paths:
+  /agent/ask:
+    post:
+      summary: Fa una domanda e riceve passi e risposta come stream di eventi
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [question]
+              properties:
+                question:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                conversation_id:
+                  type: string
+                  pattern: "^[0-9a-f]{32}$"
+                  description: |
+                    Identificativo ricevuto nell'evento `start` della domanda precedente. Le
+                    conversazioni restano in memoria per un'ora dall'ultima domanda (al massimo 50);
+                    se è scaduta ne inizia una nuova e `start.expired` vale true.
+      responses:
+        "200":
+          description: |
+            Stream Server-Sent Events. Ordine: `start`, zero o più `step`, poi `answer` e `done`.
+            In caso di errore imprevisto o di agente occupato arriva un solo `error` e lo stream
+            si chiude. Ogni 15 secondi può arrivare un commento di keep-alive (riga `: ping`).
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              x-events:
+                start:
+                  $ref: "#/components/schemas/StartEvent"
+                step:
+                  $ref: "#/components/schemas/StepEvent"
+                answer:
+                  $ref: "#/components/schemas/AnswerEvent"
+                done:
+                  $ref: "#/components/schemas/DoneEvent"
+                error:
+                  $ref: "#/components/schemas/ErrorEvent"
+        "403":
+          description: Origine della richiesta non locale
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: Richiesta oltre 16 KB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "415":
+          description: Corpo non JSON
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: Domanda vuota, troppo lunga, campi sconosciuti o identificativo non valido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /agent/health:
+    get:
+      summary: Stato del servizio
+      responses:
+        "200":
+          description: Servizio pronto
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, busy, model, prompt_version]
+                properties:
+                  status:
+                    const: ok
+                  busy:
+                    type: boolean
+                  model:
+                    type: string
+                    examples: ["ollama:hf.co/unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL"]
+                  prompt_version:
+                    type: string
+                    examples: ["v3"]
+components:
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [forbidden_origin, too_large, unsupported_media_type, validation_error]
+        message:
+          type: string
+    StartEvent:
+      type: object
+      required: [conversation_id, expired]
+      properties:
+        conversation_id:
+          type: string
+        expired:
+          type: boolean
+    StepEvent:
+      description: |
+        Un evento della traccia della domanda (AG-014), ridotto ai campi utili al pannello
+        "Ragionamento dell'agente". Il contenuto completo dei risultati degli strumenti non viene
+        inviato. Eventi sconosciuti vanno ignorati.
+      type: object
+      required: [seq, ts, event]
+      properties:
+        seq:
+          type: integer
+        ts:
+          type: string
+          format: date-time
+        event:
+          type: string
+          enum:
+            - run_started
+            - model_request
+            - model_thinking
+            - model_response
+            - model_error
+            - tool_call
+            - tool_result
+            - grounding_check
+            - guard
+            - feedback
+            - nudge_confirmed
+            - user_notice
+            - run_finished
+            - run_cancelled
+        round:
+          type: integer
+        model:
+          type: string
+          description: Solo in run_started
+        prompt_version:
+          type: string
+          description: Solo in run_started
+        thinking:
+          type: string
+          description: |
+            Solo in model_thinking: ragionamento del modello, quando il modello lo fornisce
+            (Ollama con GARE_OLLAMA_THINK=true, riassunto del ragionamento con Claude). Al massimo
+            20000 caratteri.
+        stop:
+          type: string
+          enum: [answer, tool_calls, max_tokens, refusal]
+        text:
+          type: string
+          description: Solo in model_response, al massimo 4000 caratteri
+        tool_calls:
+          type: array
+          items:
+            type: string
+          description: Solo in model_response, nomi degli strumenti richiesti
+        call_id:
+          type: string
+        name:
+          type: string
+          description: Nome dello strumento
+        arguments:
+          type: object
+          description: Solo in tool_call
+        executed:
+          type: boolean
+        is_error:
+          type: boolean
+        error:
+          type: string
+          description: Solo in tool_result con errore, messaggio in italiano
+        count:
+          type: integer
+          description: Solo in tool_result, numero di gare trovate quando lo strumento lo indica
+        search_mode:
+          type: string
+          enum: [text, semantic, hybrid]
+        publication_number:
+          type: string
+          description: Solo in tool_result di get_tender
+        passed:
+          type: boolean
+          description: Solo in grounding_check
+        unknown:
+          type: object
+          description: Solo in grounding_check, dati citati non trovati nelle fonti
+        kind:
+          type: string
+          description: Solo in guard (per esempio grounding_retry, no_tools_nudge, timeout)
+        notices:
+          type: array
+          items:
+            type: string
+        outcome:
+          type: string
+        elapsed_ms:
+          type: integer
+        message:
+          type: string
+          description: Solo in model_error
+    AnswerEvent:
+      type: object
+      required: [text, outcome]
+      properties:
+        text:
+          type: string
+          description: Risposta in markdown semplice (paragrafi, elenchi, tabelle, grassetto)
+        outcome:
+          type: string
+          enum:
+            - answer
+            - refusal
+            - max_tokens
+            - limit_rounds
+            - limit_tokens
+            - timeout
+            - model_error
+            - invalid_question
+            - ungrounded
+    DoneEvent:
+      type: object
+      required: [trace_id, conversation_id, outcome, model, prompt_version, elapsed_ms]
+      properties:
+        trace_id:
+          type: string
+          description: Da usare con `gare-agent trace <trace_id>`
+        conversation_id:
+          type: string
+        outcome:
+          type: string
+        model:
+          type: string
+        prompt_version:
+          type: string
+        rounds:
+          type: integer
+        tools:
+          type: array
+          items:
+            type: string
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        cost_usd:
+          type: [number, "null"]
+        elapsed_ms:
+          type: integer
+    ErrorEvent:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [busy, internal]
+        message:
+          type: string

@@ -40,6 +40,17 @@ def test_events_are_numbered_and_carry_the_ids() -> None:
     assert first["question"] == "Quali gare?"
 
 
+def test_listener_gets_every_event_in_full_even_when_redacted() -> None:
+    sink = MemorySink()
+    listener = MemorySink()
+    trace = Tracer(sink, content="redacted", clock=_clock).start("conv1", listener)
+    trace.emit("model_thinking", round=1, thinking="Cerco per periodo.")
+    assert listener.events[0]["thinking"] == "Cerco per periodo."
+    assert listener.events[0]["seq"] == 1
+    assert listener.events[0]["trace_id"] == trace.trace_id
+    assert sink.events[0]["thinking"] == {"sha256": digest("Cerco per periodo."), "chars": 18}
+
+
 def test_conversation_defaults_to_the_trace() -> None:
     trace = Tracer(NullSink()).start()
     assert trace.conversation_id == trace.trace_id

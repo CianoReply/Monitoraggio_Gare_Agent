@@ -13,7 +13,7 @@ from gare_agent.agent.grounding import NO_TOOLS_FEEDBACK, check_answer
 from gare_agent.agent.pricing import estimate_cost_usd
 from gare_agent.agent.prompt import PROMPT_VERSION, system_prompt
 from gare_agent.agent.toolbox import Toolbox
-from gare_agent.agent.trace import NullSink, Trace, Tracer, digest
+from gare_agent.agent.trace import NullSink, Trace, Tracer, TraceSink, digest
 from gare_agent.agent.types import (
     Entry,
     Feedback,
@@ -144,18 +144,31 @@ class Agent:
         self._grounding = grounding
         self._allowed = {spec.name for spec in toolbox.specs}
 
+    @property
+    def model_label(self) -> str:
+        return self._model.label
+
+    @property
+    def prompt_version(self) -> str:
+        return self._prompt_version
+
     async def ask(
         self,
         question: str,
         history: Sequence[Entry] = (),
         *,
         conversation_id: str | None = None,
+        listener: TraceSink | None = None,
     ) -> AgentResult:
         started = time.perf_counter()
-        trace = self._tracer.start(conversation_id)
+        trace = self._tracer.start(conversation_id, listener)
         token = current_trace.set(trace.trace_id)
         try:
             return await self._ask(question, history, trace, started)
+        except asyncio.CancelledError:
+            trace.emit("run_cancelled", elapsed_ms=_elapsed_ms(started))
+            logger.info("agent_run_cancelled", extra={"elapsed_ms": _elapsed_ms(started)})
+            raise
         finally:
             current_trace.reset(token)
 
@@ -265,6 +278,8 @@ class Agent:
             raise
         result.rounds += 1
         result.usage.add(turn.usage)
+        if turn.thinking:
+            trace.emit("model_thinking", round=round_index, thinking=turn.thinking)
         trace.emit(
             "model_response",
             round=round_index,

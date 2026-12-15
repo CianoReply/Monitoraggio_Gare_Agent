@@ -70,6 +70,7 @@ class ModelTurn:
     stop: StopKind
     usage: Usage = field(default_factory=Usage)
     raw: Any = None
+    thinking: str = ""
 
 
 @dataclass(frozen=True)

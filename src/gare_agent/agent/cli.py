@@ -37,6 +37,12 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--details", action="store_true", help="Mostra strumenti usati, token e costo stimato."
         )
+    serve = commands.add_parser(
+        "serve", help="Avvia il servizio HTTP locale per il frontend (solo 127.0.0.1)."
+    )
+    serve.add_argument("--model", help="anthropic:<modello> oppure ollama:<modello>.")
+    serve.add_argument("--effort", choices=get_args(Effort), help="Solo per Claude.")
+    serve.add_argument("--port", type=int, help="Porta locale (predefinita 8100).")
     trace = commands.add_parser("trace", help="Mostra la traccia completa di una domanda.")
     trace.add_argument("trace_id", help="L'identificativo mostrato con --details.")
     trace.add_argument("--json", action="store_true", help="Stampa gli eventi in JSON.")
@@ -153,6 +159,24 @@ def _show_trace(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(settings: Settings, args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from gare_agent.agent.server import SERVE_HOST, create_app
+
+    def opener(current: Settings):
+        return open_agent(current, effort=args.effort)
+
+    app = create_app(settings, opener)
+    print(
+        f"Assistente in ascolto su http://{SERVE_HOST}:{settings.serve_port} "
+        f"con {settings.agent_model}. Ctrl+C per fermarlo.",
+        file=sys.stderr,
+    )
+    uvicorn.run(app, host=SERVE_HOST, port=settings.serve_port, log_config=None)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -160,8 +184,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         settings = load_settings()
+        overrides: dict[str, Any] = {}
         if model := getattr(args, "model", None):
-            settings = Settings.model_validate(settings.model_dump() | {"agent_model": model})
+            overrides["agent_model"] = model
+        if port := getattr(args, "port", None):
+            overrides["serve_port"] = port
+        if overrides:
+            settings = Settings.model_validate(settings.model_dump() | overrides)
     except ValidationError as exc:
         messages = "; ".join(str(e["msg"]) for e in exc.errors())
         print(f"Configurazione non valida: {messages}", file=sys.stderr)
@@ -169,6 +198,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging(settings.log_level)
     if args.command == "trace":
         return _show_trace(settings, args)
+    if args.command == "serve":
+        return _serve(settings, args)
     runner = _ask if args.command == "ask" else _chat
     return asyncio.run(runner(settings, args))
 

@@ -10,6 +10,9 @@ dependencies = [
     "httpx==0.29.0",
     "pydantic==2.14.4",
     "tzdata==2026.6",
+    "starlette==1.10.0",
+    "uvicorn==0.56.0",
+    "sse-starlette==3.7.1",
 ]
 
 [project.optional-dependencies]

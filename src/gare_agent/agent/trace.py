@@ -13,7 +13,7 @@ from typing import Any, Protocol
 from gare_agent.config import TraceContent
 
 SCHEMA_VERSION = 1
-REDACTED_FIELDS = frozenset({"question", "answer", "text", "content", "feedback"})
+REDACTED_FIELDS = frozenset({"question", "answer", "text", "content", "feedback", "thinking"})
 _FILE_NAME = re.compile(r"^traces-(\d{4}-\d{2}-\d{2})\.jsonl$")
 _TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -97,8 +97,10 @@ class Trace:
         trace_id: str,
         conversation_id: str,
         clock: Clock,
+        listener: TraceSink | None = None,
     ) -> None:
         self._sink = sink
+        self._listener = listener
         self._content = content
         self._clock = clock
         self.trace_id = trace_id
@@ -108,17 +110,19 @@ class Trace:
 
     def emit(self, event: str, **fields: Any) -> None:
         self.seq += 1
-        if self._content == "redacted":
-            fields = {k: _redact(v) if k in REDACTED_FIELDS else v for k, v in fields.items()}
-        record = {
+        header = {
             "schema": SCHEMA_VERSION,
             "ts": self._clock().isoformat(timespec="milliseconds"),
             "trace_id": self.trace_id,
             "conversation_id": self.conversation_id,
             "seq": self.seq,
             "event": event,
-            **fields,
         }
+        if self._listener is not None:
+            self._listener.write(header | fields)
+        if self._content == "redacted":
+            fields = {k: _redact(v) if k in REDACTED_FIELDS else v for k, v in fields.items()}
+        record = header | fields
         try:
             self._sink.write(record)
         except OSError as exc:
@@ -138,9 +142,16 @@ class Tracer:
         self._content = content
         self._clock = clock
 
-    def start(self, conversation_id: str | None = None) -> Trace:
+    def start(self, conversation_id: str | None = None, listener: TraceSink | None = None) -> Trace:
         trace_id = new_id()
-        return Trace(self.sink, self._content, trace_id, conversation_id or trace_id, self._clock)
+        return Trace(
+            self.sink,
+            self._content,
+            trace_id,
+            conversation_id or trace_id,
+            self._clock,
+            listener,
+        )
 
 
 def is_trace_id(value: str) -> bool:

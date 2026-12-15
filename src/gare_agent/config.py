@@ -40,6 +40,7 @@ class Settings(BaseModel):
     trace_dir: str = Field(default="traces", min_length=1)
     trace_retention_days: int = Field(default=30, ge=1, le=3650)
     trace_content: TraceContent = "full"
+    serve_port: int = Field(default=8100, ge=1024, le=65535)
 
     @field_validator("backend_url")
     @classmethod
@@ -86,4 +87,6 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         values["trace_retention_days"] = retention
     if content := env.get("GARE_TRACE_CONTENT"):
         values["trace_content"] = content.strip().lower()
+    if port := env.get("GARE_SERVE_PORT"):
+        values["serve_port"] = port
     return Settings.model_validate(values)
