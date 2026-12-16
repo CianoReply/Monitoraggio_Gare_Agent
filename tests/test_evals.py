@@ -10,6 +10,7 @@ from evals.grading import Case, grade, invented, known_data, load_cases, normali
 from evals.run import Report, markdown, model_options, run_case, run_suite, save
 from gare_agent import mcp_server
 from gare_agent import tools as tools_module
+from gare_agent.agent import tables
 from gare_agent.agent.grounding import citations
 from gare_agent.agent.loop import AgentResult, ToolCallRecord
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
@@ -281,3 +282,12 @@ async def test_dataset_documents_download_and_file() -> None:
     assert "nessun link" in without_link["message"]
     assert info["name"] == "Disciplinare.pdf"
     assert {str(d["id"]) for d in done["documents"]} <= known_data().tender_ids
+
+
+def test_a_copied_table_note_always_fails() -> None:
+    case = Case(id="n", category="ricerca", question="Gare cloud?")
+    failures = grade(case, _result(f"Tre gare. {tables.TABLE_NOTE}"))
+    assert "la risposta riporta la nota interna sulla tabella" in failures
+    assert "la risposta riporta la nota interna sulla tabella" not in grade(
+        case, _result("Tre gare.")
+    )

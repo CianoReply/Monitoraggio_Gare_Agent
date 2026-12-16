@@ -1,5 +1,8 @@
 import json
 
+import pytest
+
+from gare_agent.agent import tables
 from gare_agent.agent.tables import (
     COLUMNS,
     ResultTable,
@@ -164,3 +167,48 @@ def test_no_note_without_rows_or_for_other_contents() -> None:
     assert NOTE_KEY not in empty
     assert with_table_note("non json") == "non json"
     assert with_table_note(json.dumps({"id": 2})) == json.dumps({"id": 2})
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (f"{tables.TABLE_NOTE}\n\nHo trovato 3 gare.", "Ho trovato 3 gare."),
+        (f"Ho trovato 3 gare. {tables.TABLE_NOTE}", "Ho trovato 3 gare."),
+        (f'"{tables.NOTE_KEY}": "Non ricopiarle"\nTre gare.', "Tre gare."),
+        (
+            "Nota interna per l’assistente, da non riportare: queste gare sono già in una "
+            "tabella sotto la risposta.\nDue gare scadono a dicembre.",
+            "Due gare scadono a dicembre.",
+        ),
+        (tables.TABLE_NOTE, tables.NOTE_FALLBACK),
+        (f"{tables.NOTE_KEY}:", tables.NOTE_FALLBACK),
+        ("Ho trovato 3 gare sul cloud.", "Ho trovato 3 gare sul cloud."),
+        (
+            "Ci sono 2 gare (queste gare sono già in una tabella sotto la risposta).",
+            "Ci sono 2 gare.",
+        ),
+        ("Nota interna per l'assistente, da non riportare.\n\necco le gare.", "Ecco le gare."),
+    ],
+)
+def test_copied_table_note_is_removed(answer: str, expected: str) -> None:
+    assert tables.strip_table_note(answer) == expected
+
+
+def test_normal_answers_are_not_touched() -> None:
+    text = "**Due gare** sono in scadenza:\n\n- una a dicembre\n- una a gennaio"
+    assert not tables.has_table_note(text)
+    assert tables.strip_table_note(text) is text
+
+
+def test_notes_are_removed_only_from_tool_results() -> None:
+    noted = tables.with_table_note(json.dumps({"items": [_item(1)], "total": 1}))
+    entries = [
+        UserMessage("Gare?"),
+        ToolResults((ToolResult("c1", "search_tenders", noted), ToolResult("c2", "x", "testo"))),
+    ]
+    cleaned = tables.without_table_notes(entries)
+    assert cleaned[0] is entries[0]
+    assert tables.NOTE_KEY not in cleaned[1].results[0].content
+    assert json.loads(cleaned[1].results[0].content)["items"] == json.loads(noted)["items"]
+    assert cleaned[1].results[1].content == "testo"
+    assert tables.NOTE_KEY in entries[1].results[0].content

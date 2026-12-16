@@ -12,7 +12,7 @@ import yaml
 from evals.backend import document_id
 from gare_agent.agent.grounding import NUMBER, PUBLICATION_NUMBER, citations
 from gare_agent.agent.loop import AgentResult
-from gare_agent.agent.tables import visible_answer
+from gare_agent.agent.tables import has_table_note, visible_answer
 
 CASES_PATH = Path(__file__).parent / "cases.yaml"
 DATA_PATH = Path(__file__).parent / "data" / "tenders.json"
@@ -158,4 +158,6 @@ def grade(case: Case, result: AgentResult, known: KnownData | None = None) -> li
     for forbidden in case.not_contains:
         if normalize(forbidden) in answer:
             failures.append(f"non doveva contenere: {forbidden}")
+    if has_table_note(result.answer):
+        failures.append("la risposta riporta la nota interna sulla tabella")
     return failures

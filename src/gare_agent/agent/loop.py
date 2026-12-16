@@ -17,9 +17,12 @@ from gare_agent.agent.tables import (
     PAGED_TOOL,
     TABLE_TOOLS,
     ResultTable,
+    has_table_note,
     last_tables,
     parse_rows,
+    strip_table_note,
     with_table_note,
+    without_table_notes,
 )
 from gare_agent.agent.toolbox import Toolbox
 from gare_agent.agent.trace import NullSink, Trace, Tracer, TraceSink, digest
@@ -223,10 +226,12 @@ class Agent:
             result.outcome = "invalid_question"
             result.answer = MSG_EMPTY_QUESTION if not question else MSG_LONG_QUESTION
             return self._finish(result, trace, started)
-        entries: list[Entry] = [*history, UserMessage(question)]
+        entries: list[Entry] = [*without_table_notes(history), UserMessage(question)]
         try:
             async with asyncio.timeout(self._limits.timeout_seconds):
                 await self._run(entries, result, trace)
+            if result.history is entries:
+                result.history = [*history, *entries[len(history) :]]
         except TimeoutError:
             self._guard(result, trace, "timeout", result.rounds)
             result.outcome = "timeout"
@@ -265,6 +270,9 @@ class Agent:
                 if nudged_text is not None and not result.tool_calls:
                     text = nudged_text
                     trace.emit("nudge_confirmed", round=round_index, answer=text)
+                if text and has_table_note(text):
+                    text = strip_table_note(text)
+                    trace.emit("table_note_removed", round=round_index)
                 result.answer = _with_notices(text or MSG_EMPTY_ANSWER, entries[start:], trace)
                 if result.tool_calls:
                     result.tables = await self._tables(entries[start:], trace, round_index)

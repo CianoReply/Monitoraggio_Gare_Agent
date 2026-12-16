@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from gare_agent import tools
-from gare_agent.agent import loop
+from gare_agent.agent import loop, tables
 from gare_agent.agent.loop import Agent, Limits
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
 from gare_agent.agent.toolbox import connect
@@ -639,3 +639,39 @@ async def test_download_message_is_added_when_the_model_omits_it(backend: FakeBa
     message = download_example("not_available")["message"]
     assert result.answer.endswith(message)
     assert result.answer.count(message) == 1
+
+
+def _notes_in(entries) -> int:
+    return sum(
+        tables.NOTE_KEY in result.content
+        for entry in entries
+        if isinstance(entry, ToolResults)
+        for result in entry.results
+    )
+
+
+async def test_table_note_stays_in_the_current_turn_and_never_reaches_the_answer(
+    backend: FakeBackend,
+) -> None:
+    copied = f"{tables.TABLE_NOTE}\n\nCi sono alcune gare sul cloud."
+    first_model = ScriptedModel([call(("search_tenders", {"text": "cloud"})), answer(copied)])
+    sink = MemorySink()
+    first = await _ask(backend, first_model, "Gare cloud?", grounding=False, tracer=Tracer(sink))
+    assert _notes_in(first_model.requests[1].history) == 1
+    assert first.answer == "Ci sono alcune gare sul cloud."
+    assert any(e["event"] == "table_note_removed" for e in sink.events)
+    assert _notes_in(first.history) == 1
+
+    second_model = ScriptedModel(
+        [
+            call(("search_tenders", {"text": "rete"})),
+            answer(f'"{tables.NOTE_KEY}": {tables.TABLE_NOTE}'),
+        ]
+    )
+    second = await _ask(
+        backend, second_model, "E sulla rete?", history=first.history, grounding=False
+    )
+    assert _notes_in(second_model.requests[0].history) == 0
+    assert _notes_in(second_model.requests[1].history) == 1
+    assert second.answer == tables.NOTE_FALLBACK
+    assert _notes_in(second.history) == 2
