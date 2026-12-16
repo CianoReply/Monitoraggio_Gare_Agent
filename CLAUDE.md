@@ -1,7 +1,7 @@
 # CLAUDE.md – Monitoraggio_Gare_Agent
 
 ## Progetto
-Agente in sola lettura per Radar Gare IT: server MCP `radar-gare` con 5 strumenti sopra le API del
+Agente in sola lettura (salvo il download degli allegati, AG-020) per Radar Gare IT: server MCP `radar-gare` con 7 strumenti sopra le API del
 backend Monitoraggio_Gare_BE, ciclo dell'agente con modello sostituibile e test di regressione. Stato e fasi nel [README](README.md), decisioni in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Prima di iniziare
@@ -21,7 +21,7 @@ backend Monitoraggio_Gare_BE, ciclo dell'agente con modello sostituibile e test 
 | Traccia di una domanda | `.venv\Scripts\gare-agent.exe trace <trace_id>` |
 
 ## Regole
-- Sola lettura: il client del backend non deve mai avere metodi di scrittura (AG-002). Motivo: sicurezza.
+- Sola lettura: il client del backend non deve mai avere metodi di scrittura (AG-002). Unica eccezione `POST /tenders/{id}/documents/download`, consentito dal controllo `_allowed_method` (AG-020). Motivo: sicurezza.
 - Gli strumenti non accettano URL; l'indirizzo del backend viene solo dalla configurazione.
 - Ogni testo che arriva dal backend passa da `clean_text` con un limite di lunghezza.
 - Errori verso il modello: solo `BackendError` con messaggio in italiano, mai dettagli interni.

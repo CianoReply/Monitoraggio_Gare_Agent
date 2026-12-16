@@ -30,6 +30,7 @@ class Settings(BaseModel):
 
     backend_url: str = "http://localhost:8000"
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    download_timeout_seconds: float = Field(default=60.0, gt=0, le=170)
     max_response_bytes: int = Field(default=2_000_000, gt=0)
     log_level: LogLevel = "INFO"
     agent_model: str = DEFAULT_AGENT_MODEL
@@ -72,6 +73,8 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         values["backend_url"] = url
     if timeout := env.get("GARE_BACKEND_TIMEOUT_SECONDS"):
         values["timeout_seconds"] = timeout
+    if download_timeout := env.get("GARE_DOWNLOAD_TIMEOUT_SECONDS"):
+        values["download_timeout_seconds"] = download_timeout
     if level := env.get("GARE_LOG_LEVEL"):
         values["log_level"] = level.upper()
     if model := env.get("GARE_AGENT_MODEL"):

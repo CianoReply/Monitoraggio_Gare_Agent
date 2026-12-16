@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from evals.backend import document_id
 from gare_agent.agent.grounding import NUMBER, PUBLICATION_NUMBER, citations
 from gare_agent.agent.loop import AgentResult
 from gare_agent.agent.tables import visible_answer
@@ -93,7 +94,14 @@ def known_data(path: Path = DATA_PATH) -> KnownData:
     tenders = json.loads(path.read_text(encoding="utf-8"))["tenders"]
     return KnownData(
         publication_numbers=frozenset(t["publication_number"] for t in tenders),
-        tender_ids=frozenset(str(t["id"]) for t in tenders),
+        tender_ids=frozenset(
+            [str(t["id"]) for t in tenders]
+            + [
+                str(document_id(t["id"], index))
+                for t in tenders
+                for index in range(len(t["fe"]["documents"]))
+            ]
+        ),
         cpv_codes=frozenset(c for t in tenders for c in t["cpv_codes"]),
     )
 

@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from gare_agent.backend_client import (
     BackendClient,
+    BackendError,
     InvalidRequestError,
     NotFoundError,
     SemanticSearchUnavailableError,
@@ -33,6 +34,7 @@ SUMMARY_LEN = 2000
 FIELD_LABEL_LEN = 150
 FIELD_VALUE_LEN = 600
 REASON_LEN = 500
+DOWNLOAD_MESSAGE_LEN = 1000
 
 Section = Literal["today", "watchlist", "decisions"]
 ReportStatus = Literal["none", "to_review", "verified"]
@@ -49,6 +51,11 @@ NOTE_NOT_EMBEDDED = (
 )
 USER_NOTICES = frozenset({NOTE_TEXT_ONLY, NOTE_NOT_EMBEDDED})
 USER_NOTICES_KEY = "user_notices"
+BACKEND_NOTICE_TOOLS = frozenset({"download_tender_documents"})
+DOWNLOAD_OUTCOMES = frozenset(
+    {"downloaded", "partial", "not_available", "retry_later", "not_relevant"}
+)
+NOTICE_OUTCOMES = DOWNLOAD_OUTCOMES - {"downloaded"}
 
 SECTION_QUERY: dict[str, dict[str, str]] = {
     "today": {"published": "today"},
@@ -76,6 +83,11 @@ def _integer(value: Any) -> int | None:
 def _check_tender_id(tender_id: int) -> None:
     if tender_id < 1 or tender_id > MAX_ID:
         raise InvalidRequestError("tender_id: deve essere un numero intero positivo.")
+
+
+def _check_document_id(document_id: int) -> None:
+    if document_id < 1 or document_id > MAX_ID:
+        raise InvalidRequestError("document_id: deve essere un numero intero positivo.")
 
 
 def tender_summary(raw: dict[str, Any]) -> dict[str, Any]:
@@ -160,6 +172,22 @@ def _documents(raw: Any) -> list[dict[str, Any]]:
             "name": clean_text(d.get("name"), NAME_LEN),
             "status": clean_text(d.get("status"), SHORT_LEN),
             "url": clean_text(d.get("url"), URL_LEN),
+        }
+        for d in raw[:MAX_DOCUMENTS]
+        if isinstance(d, dict)
+    ]
+
+
+def _downloaded_documents(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    return [
+        {
+            "id": _integer(d.get("id")),
+            "name": clean_text(d.get("name"), NAME_LEN),
+            "status": clean_text(d.get("status"), SHORT_LEN),
+            "url": clean_text(d.get("url"), URL_LEN),
+            "downloaded_at": rome_time(d.get("downloaded_at")),
         }
         for d in raw[:MAX_DOCUMENTS]
         if isinstance(d, dict)
@@ -267,6 +295,41 @@ class GareTools:
             "decision": _decision(frontend.get("decision")),
             "documents": _documents(frontend.get("documents")),
             "report": _report(report),
+        }
+
+    async def download_tender_documents(self, tender_id: int) -> dict[str, Any]:
+        _check_tender_id(tender_id)
+        raw = await self._client.download_tender_documents(tender_id)
+        outcome = raw.get("outcome")
+        message = clean_text(raw.get("message"), DOWNLOAD_MESSAGE_LEN)
+        if outcome not in DOWNLOAD_OUTCOMES or not message:
+            raise BackendError(
+                "Il servizio delle gare ha restituito un esito del download non valido."
+            )
+        documents = raw.get("items") if isinstance(raw.get("items"), list) else []
+        result: dict[str, Any] = {
+            "tender_id": _integer(raw.get("tender_id")) or tender_id,
+            "outcome": outcome,
+            "message": message,
+            "downloaded_count": _integer(raw.get("downloaded_count")) or 0,
+            "documents": _downloaded_documents(documents),
+            "documents_truncated": len(documents) > MAX_DOCUMENTS,
+        }
+        if outcome in NOTICE_OUTCOMES:
+            result = {USER_NOTICES_KEY: [message]} | result
+        return result
+
+    async def get_tender_document(self, tender_id: int, document_id: int) -> dict[str, Any]:
+        _check_tender_id(tender_id)
+        _check_document_id(document_id)
+        info = await self._client.get_document_file_info(tender_id, document_id)
+        return {
+            "tender_id": tender_id,
+            "document_id": document_id,
+            "available": True,
+            "name": info.get("name"),
+            "content_type": info.get("content_type"),
+            "size_bytes": info.get("size_bytes"),
         }
 
     async def list_deadlines(

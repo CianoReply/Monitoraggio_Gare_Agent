@@ -32,6 +32,28 @@ def contract_example(path: str) -> Any:
     return copy.deepcopy(example)
 
 
+def download_example(name: str, tender_id: int | None = None) -> dict[str, Any]:
+    operation = contract()["paths"]["/tenders/{id}/documents/download"]["post"]
+    content = operation["responses"]["200"]["content"]["application/json"]
+    example = copy.deepcopy(content["examples"][name]["value"])
+    if tender_id is not None:
+        example["tender_id"] = tender_id
+        for item in example["items"]:
+            item["tender_id"] = tender_id
+    return example
+
+
+def document_file(name: str = "Disciplinare gara IBM.pdf") -> httpx.Response:
+    return httpx.Response(
+        200,
+        content=b"%PDF-1.7 prova",
+        headers={
+            "content-type": "application/pdf",
+            "content-disposition": f'attachment; filename="{name}"',
+        },
+    )
+
+
 def fixture(name: str) -> Any:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
@@ -71,6 +93,10 @@ def default_routes() -> dict[str, Handler]:
             200, json=fixture("fe_tender_102.json")
         ),
         "/api/tenders": frontend_list,
+        f"/tenders/{tender['id']}/documents/download": lambda r: httpx.Response(
+            200, json=download_example("not_available", tender["id"])
+        ),
+        f"/tenders/{tender['id']}/documents/22/file": lambda r: document_file(),
     }
 
 

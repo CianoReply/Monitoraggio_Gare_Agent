@@ -37,7 +37,7 @@ from gare_agent.agent.types import (
 )
 from gare_agent.logging_setup import current_trace
 from gare_agent.text import ROME
-from gare_agent.tools import USER_NOTICES, USER_NOTICES_KEY
+from gare_agent.tools import BACKEND_NOTICE_TOOLS, USER_NOTICES, USER_NOTICES_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -522,8 +522,11 @@ def _user_notices(entries: Sequence[Entry]) -> list[str]:
             except ValueError:
                 continue
             values = body.get(USER_NOTICES_KEY) if isinstance(body, dict) else None
+            from_backend = tool_result.name in BACKEND_NOTICE_TOOLS
             for value in values if isinstance(values, list) else ():
-                if value in USER_NOTICES and value not in notices:
+                if not isinstance(value, str) or value in notices:
+                    continue
+                if value in USER_NOTICES or (from_backend and value.strip()):
                     notices.append(value)
     return notices
 
