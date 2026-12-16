@@ -16,7 +16,7 @@ from gare_agent.agent.toolbox import connect
 from gare_agent.agent.trace import MemorySink, Tracer
 from gare_agent.agent.types import ModelError, ModelTurn, Usage
 from gare_agent.config import Settings, load_settings
-from gare_agent.mcp_server import build_server
+from gare_agent.mcp_server import TOOL_NAMES, build_server
 from tests.fake_backend import FakeBackend
 
 TODAY = date(2026, 10, 15)
@@ -300,7 +300,7 @@ def test_health(backend: FakeBackend) -> None:
         "status": "ok",
         "busy": False,
         "model": "scripted:test",
-        "prompt_version": "v4",
+        "prompt_version": "v5",
         "warm_up": "off",
     }
 
@@ -473,7 +473,7 @@ def test_local_model_is_warmed_up_at_start(backend: FakeBackend, fail: bool, sta
     assert body["warm_up"] == state
     assert len(model.warmed) == 1
     system, tools = model.warmed[0]
-    assert "Radar Gare IT" in system and tools == 5
+    assert "Radar Gare IT" in system and tools == len(TOOL_NAMES)
 
 
 def test_warm_up_can_be_disabled(backend: FakeBackend) -> None:

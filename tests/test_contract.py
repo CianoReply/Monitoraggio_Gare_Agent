@@ -16,6 +16,9 @@ FRONTEND_ENDPOINTS = {
 
 
 def _template(path: str) -> str:
+    path = re.sub(
+        r"^/tenders/\d+/documents/\d+/file$", "/tenders/{id}/documents/{document_id}/file", path
+    )
     return re.sub(r"/\d+(?=/|$)", "/{id}", path)
 
 
@@ -52,6 +55,8 @@ async def _exercise_all_tools(backend: FakeBackend) -> None:
         for section in ("today", "watchlist", "decisions"):
             await tools.list_section(section)  # type: ignore[arg-type]
         await tools.get_overview()
+        await tools.download_tender_documents(102)
+        await tools.get_tender_document(102, 22)
 
 
 async def test_every_request_matches_the_backend_contract(backend: FakeBackend) -> None:
@@ -59,8 +64,15 @@ async def test_every_request_matches_the_backend_contract(backend: FakeBackend) 
     public_paths = contract()["paths"]
     checked = set()
     for request in backend.requests:
-        assert request.method == "GET"
         template = _template(request.url.path)
+        if request.method == "POST":
+            assert template == "/tenders/{id}/documents/download", template
+            assert "post" in public_paths[template]
+            assert not request.url.params
+            assert request.content == b""
+            checked.add(template)
+            continue
+        assert request.method == "GET"
         params = set(request.url.params.keys())
         if template.startswith("/api/"):
             assert template in FRONTEND_ENDPOINTS, template
@@ -79,6 +91,8 @@ async def test_every_request_matches_the_backend_contract(backend: FakeBackend) 
         "/api/tenders",
         "/api/tenders/{id}",
         "/api/monitoring/status",
+        "/tenders/{id}/documents/download",
+        "/tenders/{id}/documents/{document_id}/file",
     }
 
 

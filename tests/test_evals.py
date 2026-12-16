@@ -14,6 +14,7 @@ from gare_agent.agent.grounding import citations
 from gare_agent.agent.loop import AgentResult, ToolCallRecord
 from gare_agent.agent.scripted_model import ScriptedModel, answer, call
 from gare_agent.agent.trace import MemorySink, Tracer
+from gare_agent.backend_client import DocumentNotDownloadedError
 from gare_agent.config import Settings
 from gare_agent.mcp_server import TOOL_NAMES
 from gare_agent.tools import GareTools
@@ -260,3 +261,23 @@ async def test_dataset_search_by_meaning_and_fallback() -> None:
     assert _numbers(result["items"]) == {"700101-2026"}
     case = next(c for c in load_cases() if c.id == "ricerca-significato-non-disponibile")
     assert case.semantic is False
+
+
+async def test_dataset_documents_download_and_file() -> None:
+    backend = EvalBackend()
+    async with backend.client() as client:
+        tools = GareTools(client)
+        blocked = await tools.download_tender_documents(203)
+        done = await tools.download_tender_documents(201)
+        without_link = await tools.download_tender_documents(204)
+        info = await tools.get_tender_document(201, done["documents"][0]["id"])
+        with pytest.raises(DocumentNotDownloadedError):
+            await tools.get_tender_document(203, blocked["documents"][0]["id"])
+    assert blocked["outcome"] == "not_available"
+    assert "https://acquisti.example.it/asl-roma2/700103-2026" in blocked["user_notices"][0]
+    assert done["outcome"] == "downloaded"
+    assert [d["name"] for d in done["documents"]] == ["Disciplinare.pdf", "Capitolato tecnico.pdf"]
+    assert without_link["outcome"] == "not_available"
+    assert "nessun link" in without_link["message"]
+    assert info["name"] == "Disciplinare.pdf"
+    assert {str(d["id"]) for d in done["documents"]} <= known_data().tender_ids

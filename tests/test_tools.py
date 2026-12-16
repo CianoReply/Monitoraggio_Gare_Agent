@@ -1,10 +1,17 @@
+import json
 from datetime import date
 
 import httpx
 import pytest
 
 from gare_agent import tools
-from gare_agent.backend_client import BackendUnavailableError, InvalidRequestError, NotFoundError
+from gare_agent.backend_client import (
+    BackendError,
+    BackendUnavailableError,
+    DocumentNotDownloadedError,
+    InvalidRequestError,
+    NotFoundError,
+)
 from gare_agent.text import ELLIPSIS
 from gare_agent.tools import (
     DESCRIPTION_LEN,
@@ -12,7 +19,7 @@ from gare_agent.tools import (
     PAGE_SIZE,
     GareTools,
 )
-from tests.fake_backend import FakeBackend, contract_example, error, fixture
+from tests.fake_backend import FakeBackend, contract_example, download_example, error, fixture
 
 pytestmark = pytest.mark.anyio
 
@@ -301,3 +308,131 @@ async def test_other_server_errors_are_not_hidden_by_the_fallback() -> None:
         with pytest.raises(BackendUnavailableError):
             await GareTools(client).search_tenders(text="cloud")
     assert len(backend.requests) == 1
+
+
+async def test_download_not_available_passes_the_message_to_the_user(
+    backend: FakeBackend,
+) -> None:
+    async with backend.client() as client:
+        result = await GareTools(client).download_tender_documents(102)
+    message = download_example("not_available")["message"]
+    assert next(iter(result)) == "user_notices"
+    assert result["user_notices"] == [message]
+    assert result["outcome"] == "not_available"
+    assert result["message"] == message
+    assert "https://piattaformaacquisti.rai.it" in result["message"]
+    assert result["downloaded_count"] == 0
+    assert result["documents"] == [
+        {
+            "id": 22,
+            "name": "Documenti di gara (piattaforma)",
+            "status": "not_accessible",
+            "url": "https://piattaformaacquisti.rai.it/PortaleAppalti/it/procedure/codice/G50457",
+            "downloaded_at": None,
+        }
+    ]
+    assert "local_path" not in json.dumps(result)
+
+
+async def test_download_done_lists_the_documents_without_notice() -> None:
+    backend = FakeBackend(
+        {
+            "/tenders/101/documents/download": lambda r: httpx.Response(
+                200, json=download_example("downloaded")
+            )
+        }
+    )
+    async with backend.client() as client:
+        result = await GareTools(client).download_tender_documents(101)
+    assert "user_notices" not in result
+    assert result["outcome"] == "downloaded"
+    assert result["downloaded_count"] == 1
+    assert result["documents"][0]["id"] == 21
+    assert result["documents"][0]["name"] == "Disciplinare gara IBM.pdf"
+    assert result["documents"][0]["downloaded_at"] == "2026-12-16 11:05"
+
+
+@pytest.mark.parametrize("outcome", ["partial", "retry_later", "not_relevant"])
+async def test_every_failed_outcome_becomes_a_notice(outcome: str) -> None:
+    body = download_example("not_available", 102) | {"outcome": outcome, "message": "Riprova."}
+    backend = FakeBackend(
+        {"/tenders/102/documents/download": lambda r: httpx.Response(200, json=body)}
+    )
+    async with backend.client() as client:
+        result = await GareTools(client).download_tender_documents(102)
+    assert result["user_notices"] == ["Riprova."]
+
+
+async def test_download_message_is_cleaned_and_bounded() -> None:
+    body = download_example("not_available", 102) | {"message": INJECTION * 20}
+    backend = FakeBackend(
+        {"/tenders/102/documents/download": lambda r: httpx.Response(200, json=body)}
+    )
+    async with backend.client() as client:
+        result = await GareTools(client).download_tender_documents(102)
+    assert len(result["message"]) <= tools.DOWNLOAD_MESSAGE_LEN
+    assert "\u202e" not in result["message"]
+    assert result["user_notices"] == [result["message"]]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"outcome": "boh", "message": "x"},
+        {"outcome": "downloaded", "message": ""},
+        {"outcome": "not_available"},
+    ],
+)
+async def test_download_with_invalid_outcome_is_an_error(body: dict) -> None:
+    backend = FakeBackend(
+        {"/tenders/102/documents/download": lambda r: httpx.Response(200, json=body)}
+    )
+    async with backend.client() as client:
+        with pytest.raises(BackendError):
+            await GareTools(client).download_tender_documents(102)
+
+
+async def test_download_of_unknown_tender(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        with pytest.raises(NotFoundError):
+            await GareTools(client).download_tender_documents(999)
+
+
+@pytest.mark.parametrize(("tender_id", "document_id"), [(0, 1), (1, 0), (tools.MAX_ID + 1, 1)])
+async def test_document_ids_are_checked_before_the_backend(
+    tender_id: int, document_id: int
+) -> None:
+    backend = FakeBackend()
+    async with backend.client() as client:
+        with pytest.raises(InvalidRequestError):
+            await GareTools(client).get_tender_document(tender_id, document_id)
+        if document_id == 1:
+            with pytest.raises(InvalidRequestError):
+                await GareTools(client).download_tender_documents(tender_id)
+    assert backend.requests == []
+
+
+async def test_get_tender_document_returns_file_details(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        result = await GareTools(client).get_tender_document(102, 22)
+    assert result == {
+        "tender_id": 102,
+        "document_id": 22,
+        "available": True,
+        "name": "Disciplinare gara IBM.pdf",
+        "content_type": "application/pdf",
+        "size_bytes": 14,
+    }
+
+
+async def test_get_tender_document_not_downloaded() -> None:
+    backend = FakeBackend(
+        {
+            "/tenders/102/documents/23/file": lambda r: error(
+                409, "document_not_downloaded", "non scaricato"
+            )
+        }
+    )
+    async with backend.client() as client:
+        with pytest.raises(DocumentNotDownloadedError):
+            await GareTools(client).get_tender_document(102, 23)

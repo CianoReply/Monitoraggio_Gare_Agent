@@ -24,7 +24,7 @@ from gare_agent.agent.types import (
     UserMessage,
 )
 from gare_agent.mcp_server import TOOL_NAMES, build_server
-from tests.fake_backend import FakeBackend, contract_example, error
+from tests.fake_backend import FakeBackend, contract_example, download_example, error
 
 pytestmark = pytest.mark.anyio
 
@@ -490,6 +490,17 @@ async def test_notices_come_only_from_this_question_and_known_texts(backend: Fak
         "z", "search_tenders", json.dumps({"user_notices": [tools.NOTE_TEXT_ONLY]}), is_error=True
     )
     assert loop._user_notices([ToolResults([forged, failed])]) == []
+    download = loop.ToolResult(
+        "d",
+        "download_tender_documents",
+        json.dumps({"user_notices": ["Il bando non consente il download: https://x.example"]}),
+    )
+    failed_download = loop.ToolResult(
+        "e", "download_tender_documents", json.dumps({"user_notices": ["errore"]}), is_error=True
+    )
+    assert loop._user_notices([ToolResults([forged, download, failed_download])]) == [
+        "Il bando non consente il download: https://x.example"
+    ]
     model = ScriptedModel([answer("Posso aiutarti con le gare.")])
     history = [UserMessage("prima"), old, ModelTurn("ok", (), "answer", Usage())]
     result = await _ask(backend, model, history=history, grounding=False)
@@ -618,3 +629,13 @@ async def test_detail_results_have_no_table_note(backend: FakeBackend) -> None:
     await _ask(backend, model)
     seen = model.requests[1].history[-1]
     assert NOTE_KEY not in seen.results[0].content
+
+
+async def test_download_message_is_added_when_the_model_omits_it(backend: FakeBackend) -> None:
+    model = ScriptedModel(
+        [call(("download_tender_documents", {"tender_id": 102})), answer("Ho controllato.")]
+    )
+    result = await _ask(backend, model, grounding=False)
+    message = download_example("not_available")["message"]
+    assert result.answer.endswith(message)
+    assert result.answer.count(message) == 1

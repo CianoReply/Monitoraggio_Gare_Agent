@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -37,6 +38,56 @@ PUBLIC_FIELDS = (
 
 def _error(status: int, code: str, message: str) -> httpx.Response:
     return httpx.Response(status, json={"error": code, "message": message})
+
+
+def document_id(tender_id: int, index: int) -> int:
+    return tender_id * 10 + index + 1
+
+
+def documents(tender: dict[str, Any]) -> list[dict[str, Any]]:
+    downloaded_at = f"{tender['publication_date']}T07:00:00+00:00"
+    items = []
+    for index, doc in enumerate(tender["fe"]["documents"]):
+        downloaded = doc["status"] == "downloaded"
+        items.append(
+            {
+                "id": document_id(tender["id"], index),
+                "tender_id": tender["id"],
+                "name": doc["name"],
+                "url": doc["url"],
+                "status": "downloaded" if downloaded else "not_accessible",
+                "local_path": f"/data/documents/{doc['name']}" if downloaded else None,
+                "downloaded_at": downloaded_at if downloaded else None,
+            }
+        )
+    return items
+
+
+def download_result(tender: dict[str, Any]) -> dict[str, Any]:
+    items = documents(tender)
+    number = tender["publication_number"]
+    downloaded = [d for d in items if d["status"] == "downloaded"]
+    link = tender.get("documents_url")
+    body = {"tender_id": tender["id"], "downloaded_count": 0, "items": items}
+    if downloaded:
+        return body | {
+            "outcome": "downloaded",
+            "message": f"Allegati del bando di gara {number} disponibili: {len(downloaded)}.",
+        }
+    if link:
+        host = urlparse(link).hostname
+        message = (
+            f"Il bando di gara selezionato ({number}) non consente il download automatico degli "
+            f"allegati: sono pubblicati sulla piattaforma {host}, che non ne permette lo "
+            f"scaricamento automatico (accesso dal sito della piattaforma). Puoi consultarli "
+            f"qui: {link}"
+        )
+    else:
+        message = (
+            f"Il bando di gara selezionato ({number}) non consente il download degli allegati: "
+            "nel bando non c'è nessun link ai documenti di gara."
+        )
+    return body | {"outcome": "not_available", "message": message}
 
 
 def _close_in_meaning(query: str, tender: dict[str, Any]) -> bool:
@@ -122,10 +173,19 @@ class EvalBackend:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        if request.method != "GET":
-            return _error(405, "method_not_allowed", "Metodo non ammesso.")
         path = request.url.path
         params = request.url.params
+        download = re.fullmatch(r"/tenders/(\d+)/documents/download", path)
+        if request.method == "POST" and download:
+            tender = self.by_id(int(download.group(1)))
+            if tender is None:
+                return _error(404, "tender_not_found", f"La gara {download.group(1)} non esiste.")
+            return httpx.Response(200, json=download_result(tender))
+        if request.method != "GET":
+            return _error(405, "method_not_allowed", "Metodo non ammesso.")
+        file = re.fullmatch(r"/tenders/(\d+)/documents/(\d+)/file", path)
+        if file:
+            return self._file(int(file.group(1)), int(file.group(2)))
         if path == "/tenders":
             return self._list(params)
         if path == "/deadlines":
@@ -151,6 +211,33 @@ class EvalBackend:
             body = self.frontend(tender) if match.group(1) else self.public(tender)
             return httpx.Response(200, json=body)
         return _error(404, "not_found", "Risorsa inesistente.")
+
+    def _file(self, tender_id: int, doc_id: int) -> httpx.Response:
+        tender = self.by_id(tender_id)
+        if tender is None:
+            return _error(404, "tender_not_found", f"La gara {tender_id} non esiste.")
+        doc = next((d for d in documents(tender) if d["id"] == doc_id), None)
+        if doc is None:
+            return _error(
+                404,
+                "document_not_found",
+                f"Il documento {doc_id} non appartiene alla gara {tender_id}.",
+            )
+        if doc["status"] != "downloaded":
+            return _error(
+                409,
+                "document_not_downloaded",
+                f'Il documento "{doc["name"]}" non è ancora stato scaricato.',
+            )
+        content = f"Contenuto di prova di {doc['name']}".encode()
+        return httpx.Response(
+            200,
+            content=content,
+            headers={
+                "content-type": "application/pdf",
+                "content-disposition": f'attachment; filename="{doc["name"]}"',
+            },
+        )
 
     def _filter(self, params: httpx.QueryParams) -> list[dict[str, Any]]:
         result = []

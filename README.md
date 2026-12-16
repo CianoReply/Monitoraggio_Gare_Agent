@@ -8,8 +8,8 @@ appaltante italiano raccolte ogni giorno da TED, con punteggio di pertinenza da 
 
 ## Stato
 
-**Fase 3d – Tab Assistente.** Il repository contiene il server MCP `radar-gare` con
-5 strumenti sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un
+**Fase 3f – Allegati di gara.** Il repository contiene il server MCP `radar-gare` con
+7 strumenti sopra le API del backend, il ciclo dell'agente con modello sostituibile (Claude oppure un
 modello locale con Ollama), la traccia completa di ogni domanda, il controllo delle fonti prima di
 mostrare una risposta, la ricerca per parole e per significato, la riga di comando `gare-agent`, il
 servizio HTTP locale per il tab "Assistente" del frontend e i test di regressione per confrontare
@@ -24,6 +24,7 @@ modelli e prompt.
 | 3c | Ricerca per significato, prompt v3, modello locale Qwen3.5-9B | fatta |
 | 3d | Servizio HTTP locale con passi in tempo reale, tab Assistente nel frontend | fatta |
 | 3e | Tabelle delle gare costruite dal codice, prompt v4 | fatta |
+| 3f | Download degli allegati di gara su richiesta, prompt v5 | fatta |
 | 4 | Login con account aziendale, servizio esposto in rete | da fare |
 | 5 | Raccolta sicura dalle piattaforme degli enti | da decidere |
 | 6 | Messa in produzione: CI, versioni, monitoraggio | da fare |
@@ -37,9 +38,17 @@ modelli e prompt.
 | `list_deadlines` | Scadenze in un intervallo, con giorni mancanti e urgenza | `GET /deadlines` |
 | `list_section` | Gare di oggi, in osservazione, già decise | `GET /api/tenders` |
 | `get_overview` | Quadro generale e stato dell'aggiornamento automatico | `GET /stats`, `GET /api/monitoring/status` |
+| `download_tender_documents` | Scarica ora gli allegati di una gara: esito, messaggio in italiano con il link alla pagina della gara se il download non è possibile, elenco dei documenti | `POST /tenders/{id}/documents/download` |
+| `get_tender_document` | Nome, tipo e dimensione di un allegato già scaricato, senza leggerne il contenuto | `GET /tenders/{id}/documents/{document_id}/file` |
 
-Tutti gli strumenti sono **in sola lettura** e restituiscono JSON compatto. Date e orari sono in ora
+Gli strumenti sono **in sola lettura**, salvo `download_tender_documents` che scarica gli allegati
+senza modificare i dati della gara (AG-020), e restituiscono JSON compatto. Date e orari sono in ora
 italiana: `AAAA-MM-GG` oppure `AAAA-MM-GG HH:MM`.
+
+Quando il download non è possibile (piattaforma che non lo consente, nessun link, da riprovare)
+il backend restituisce un messaggio in italiano, per esempio "Il bando di gara selezionato non
+consente il download automatico degli allegati… Puoi consultarli qui: <link>". L'agente lo
+aggiunge in fondo alla risposta se il modello non lo ha riportato, come gli altri avvisi (AG-016).
 
 Quando la ricerca ha un testo, `search_tenders` chiede al backend la ricerca ibrida (`mode=hybrid`):
 trova sia le gare che contengono le parole sia quelle vicine per significato, per esempio "sicurezza
@@ -177,8 +186,9 @@ backend, agente e frontend su un PC nuovo è [docs/DEMO_LOCALE.md](docs/DEMO_LOC
 
 ## Sicurezza
 
-- **Sola lettura nel codice:** il client del backend ha solo metodi di lettura e un controllo che
-  blocca qualsiasi richiesta diversa da `GET`, prima che parta.
+- **Sola lettura nel codice:** il client del backend ha un controllo che blocca qualsiasi richiesta
+  diversa da `GET`, prima che parta. L'unica eccezione è `POST /tenders/{id}/documents/download`,
+  che scarica gli allegati senza modificare i dati della gara (AG-020).
 - **Nessun indirizzo libero:** l'indirizzo del backend è fisso nella configurazione; gli strumenti
   non accettano URL; id e parametri sono controllati prima di chiamare il backend.
 - **Testi esterni trattati come dati:** titoli, descrizioni e report vengono da TED e dagli enti.
@@ -222,6 +232,7 @@ Variabili d'ambiente (esempio in `.env.example`):
 |---|---|---|
 | `GARE_BACKEND_URL` | `http://localhost:8000` | Indirizzo del backend |
 | `GARE_BACKEND_TIMEOUT_SECONDS` | `10` | Tempo massimo di attesa per chiamata |
+| `GARE_DOWNLOAD_TIMEOUT_SECONDS` | `60` | Tempo massimo di attesa per il download degli allegati (fino a 170) |
 | `GARE_LOG_LEVEL` | `INFO` | Livello dei log |
 | `GARE_AGENT_MODEL` | `anthropic:claude-opus-5-5` | Modello: `anthropic:<modello>` oppure `ollama:<modello>` |
 | `GARE_AGENT_EFFORT` | `medium` | Impegno di ragionamento per Claude: `low`, `medium`, `high`, `xhigh`, `max` |

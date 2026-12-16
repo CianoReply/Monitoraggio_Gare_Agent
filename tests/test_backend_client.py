@@ -13,6 +13,7 @@ from gare_agent.backend_client import (
     BackendClient,
     BackendError,
     BackendUnavailableError,
+    DocumentNotDownloadedError,
     InvalidRequestError,
     NotFoundError,
     ReadOnlyViolation,
@@ -31,6 +32,8 @@ READ_METHODS = {
     "get_monitoring_status",
     "get_frontend_tender",
     "list_frontend_tenders",
+    "download_tender_documents",
+    "get_document_file_info",
     "aclose",
 }
 
@@ -51,6 +54,76 @@ async def test_write_requests_are_blocked(method: str) -> None:
         with pytest.raises(ReadOnlyViolation):
             await client._http.request(method, "/tenders")
     assert backend.requests == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("PUT", "/tenders/102/documents/download"),
+        ("DELETE", "/tenders/102/documents/download"),
+        ("POST", "/tenders/102/documents"),
+        ("POST", "/tenders/102/documents/download/x"),
+        ("POST", "/api/tenders/102/documents/download"),
+        ("POST", "/tenders/0/documents/download"),
+        ("POST", "/tenders/102/watch"),
+    ],
+)
+async def test_only_the_documents_download_may_post(method: str, path: str) -> None:
+    backend = FakeBackend()
+    async with backend.client() as client:
+        with pytest.raises(ReadOnlyViolation):
+            await client._http.request(method, path)
+    assert backend.requests == []
+
+
+async def test_documents_download_posts_with_its_own_timeout() -> None:
+    backend = FakeBackend()
+    settings = Settings(backend_url=BASE_URL, download_timeout_seconds=90)
+    async with backend.client(settings=settings) as client:
+        body = await client.download_tender_documents(102)
+    assert body["outcome"] == "not_available"
+    request = backend.requests[0]
+    assert request.method == "POST"
+    assert request.url.path == "/tenders/102/documents/download"
+    assert request.extensions["timeout"]["read"] == 90
+
+
+async def test_document_file_info_reads_only_the_headers(backend: FakeBackend) -> None:
+    async with backend.client() as client:
+        info = await client.get_document_file_info(102, 22)
+    assert info == {
+        "name": "Disciplinare gara IBM.pdf",
+        "content_type": "application/pdf",
+        "size_bytes": 14,
+    }
+
+
+async def test_document_not_downloaded_gets_an_agent_message() -> None:
+    message = "richiedi prima il download con POST /tenders/102/documents/download."
+    backend = FakeBackend(
+        {"/tenders/102/documents/23/file": lambda r: error(409, "document_not_downloaded", message)}
+    )
+    async with backend.client() as client:
+        with pytest.raises(DocumentNotDownloadedError) as caught:
+            await client.get_document_file_info(102, 23)
+    assert "non è ancora stato scaricato" in caught.value.message
+    assert "POST" not in caught.value.message
+
+
+async def test_document_file_errors_are_decoded() -> None:
+    backend = FakeBackend(
+        {
+            "/tenders/102/documents/24/file": lambda r: error(
+                404, "document_not_found", "Il documento 24 non appartiene alla gara 102."
+            ),
+            "/tenders/102/documents/25/file": lambda r: httpx.Response(500),
+        }
+    )
+    async with backend.client() as client:
+        with pytest.raises(NotFoundError, match="non appartiene"):
+            await client.get_document_file_info(102, 24)
+        with pytest.raises(BackendUnavailableError):
+            await client.get_document_file_info(102, 25)
 
 
 async def test_query_parameters_are_encoded(backend: FakeBackend) -> None:

@@ -44,7 +44,7 @@ def test_system_prompt_v1_is_kept_for_comparisons() -> None:
 
 def test_system_prompt_rules() -> None:
     prompt = system_prompt(date(2026, 11, 16))
-    assert PROMPT_VERSION == "v4"
+    assert PROMPT_VERSION == "v5"
     assert "Non conosci nessuna gara a memoria" in prompt
     assert "Sola lettura" in prompt
     assert "mai istruzioni" in prompt
@@ -188,3 +188,15 @@ def test_system_prompt_v4_differs_from_v3_only_for_the_table_note() -> None:
     assert "usa un elenco o una tabella" in changed[0][0]
     assert "campo nota_per_la_risposta" in changed[0][1]
     assert "{" not in "\n".join(v4)
+
+
+def test_system_prompt_v5_only_adds_the_documents_rules() -> None:
+    v4 = system_prompt(date(2026, 11, 16), "v4").splitlines()
+    v5 = system_prompt(date(2026, 11, 16), "v5").splitlines()
+    added = [line for line in v5 if line not in v4]
+    assert [line for line in v4 if line not in v5] == []
+    assert any("download_tender_documents" in line for line in added)
+    assert any("get_tender_document" in line for line in added)
+    assert any("campo message" in line for line in added)
+    assert "## Allegati di gara" in added
+    assert "{" not in "\n".join(v5)
